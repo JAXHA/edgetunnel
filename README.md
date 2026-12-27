@@ -129,8 +129,11 @@
 | **BEST_SUB** | ❌ | `1`或`true` | 默认**关闭**作为**优选订阅生成器**的功能，设置`1`或`true`则**开启**该功能 |
 | **PRELOAD_RACE_DIAL** | ❌ | `1`或`true` | 默认**关闭**作为**预加载竞速拨号**的功能，设置`1`或`true`则**开启**该功能 |
 | **TCP_CONCURRENT_DIAL**   | ❌ | `2` | **TCP 并发拨号数**，默认值为`2`；设置后不再根据中国移动网络自动降为单路 |
-| **PROXY_CONCURRENT_DIAL** | ❌ | `1` | **反代并发拨号数**，默认值为`1`；数值越高连接速度越快，但 IP 切换也越频繁 |
+| **PROXY_CONCURRENT_DIAL** | ❌ | `1` | 反代每批最多同时拨号 1–3 路。增加并发会增加握手开销，效果取决于线路。 |
+| **TCP_RACE_DELAY_MS** | ❌ | `0` | 直连备用拨号间隔，范围 0–500 毫秒。默认同时发起。首路很快连通时，设置正值可避免额外握手，首路卡住时会延后启用备选。 |
+| **XHTTP_DIRECT_PIPE** | ❌ | `0` | 实验选项。设为 `1` 时 XHTTP 的 TCP 首包之后直接使用 Streams 管道。默认保留小包合并。 |
 | **NATIVE_CLASH** | ❌ | `0` | 设置为`1`或`true`后，Clash/Mihomo 请求默认走原生 YAML 生成；也可仅在订阅地址追加 `native=1` |
+| **NATIVE_XHTTP** | ❌ | `0` | 设置为`1`或`true`后，原生 VLESS Clash YAML 强制使用 XHTTP/H2；也可在地址追加 `xhttp=1` |
 
 ---
 
@@ -180,12 +183,12 @@
 
 ### 传输协议建议
 
-本项目运行在 Cloudflare Pages/Workers 的 HTTP 运行时，推荐按下面顺序选择：
+先保留能连接的 WS 节点，再在相同入口、端口和出口上对照测试。TLS 负责客户端到 Cloudflare 边缘的传输加密。切换传输方式不会提高 TLS 本身的加密强度。
 
-- **VLESS + TLS + XHTTP（stream-one，HTTP/2）**：Mihomo/Clash Meta 与较新的 Shadowrocket 优先选择，适合长连接和高延迟网络。
-- **VLESS + TLS + WebSocket**：兼容性最强，适合作为所有客户端的回退节点。
-- **VLESS + TLS + gRPC**：适合已经确认客户端和链路支持 HTTP/2 的场景。
-- **Reality、Hysteria2、TUIC、AnyTLS、QUIC 原生监听**：不要在 Pages Worker 中伪造。它们需要原生 TCP/UDP/QUIC 或 Reality 私钥监听，应该部署在 VPS、原生 mihomo 或 sing-box 上。
+- **VLESS + TLS + WebSocket** 是当前默认值。Shadowrocket 和旧客户端优先验证这个组合。
+- **VLESS + TLS + XHTTP** 使用 `stream-one`，默认 H2。适合支持 XHTTP 的 Mihomo 内核做对照。启用 XMUX 时并发上限与连接数上限仅选其一，两个值均为正时优先并发上限。参见 [Mihomo 传输配置](https://wiki.metacubex.one/zh/config/proxies/transport/)。
+- **VLESS + TLS + gRPC** 可在支持双向 HTTP/2 流的线路上测试。
+- 本项目使用 Pages HTTP 入口，未提供原生 QUIC 或 Reality 监听。开启区域 HTTP/3 不会增加通用 UDP 出站能力。参见 [Cloudflare 协议说明](https://developers.cloudflare.com/workers/reference/protocols/)。
 
 Mihomo/Clash 客户端可以直接请求原生 YAML，减少第三方转换服务的延迟和故障：
 
@@ -193,8 +196,21 @@ Mihomo/Clash 客户端可以直接请求原生 YAML，减少第三方转换服�
 /sub?token=你的订阅Token&clash&native=1
 ```
 
-原生通道使用本地优选地址库（`local=true`）；如果使用第三方优选订阅生成器，请继续使用原有 `/sub?clash` 流程。
-原有 `/sub?clash` 订阅转换流程保持不变。
+原生通道使用本地优选地址库（`local=true`），只处理普通地址记录。采用全局 `MATCH,PROXY` 规则。使用外部节点、链式代理备注或自定义分流模板时，请保留原转换流程。即使已开启环境变量，也能用 `native=0` 指定原流程。
+
+原生 YAML 的 `PROXY` 组可以手选节点，也可以选择 `AUTO`。自动组经节点访问 Google 的 `https://www.gstatic.com/generate_204`，预期状态码 204。该探测衡量到单一站点的延迟和可达性，不能衡量大文件吞吐量。
+
+如果配置中的协议类型是 VLESS，可用 `/sub?token=你的订阅Token&clash&native=1&xhttp=1` 直接生成 XHTTP/H2 节点；不带 `xhttp=1` 时保持后台当前传输协议。
+
+隧道内的 DNS 转发优先向 Cloudflare 发送 DoH 请求。失败时沿用原有 Google `8.8.4.4:53` TCP DNS，回退段为明文。VLESS UDP 仅处理 DNS，原生配置默认关闭 UDP。
+
+### 验证性能
+
+执行 `node scripts/build.mjs` 可生成精简版 `dist/_worker.js`，仅移除文件末尾的大段注释。使用 [Pages 高级模式](https://developers.cloudflare.com/pages/functions/advanced-mode/) 时可将构建输出目录设为 `dist`。体积缩减仅代表部署文件变化。
+
+在开发目录安装测试依赖 `npm install --no-save --ignore-scripts yaml@2.9.1`，再运行 `node --test tests/worker.test.mjs`。运行 `node tests/bench.mjs` 可比较旧版和新版 gRPC 拆帧的本机耗时。部署单文件不需要测试依赖。
+
+线上对照时固定同一节点，关闭自动选路。每次只改变一个选项，交替测试至少 30 次，记录首字节时间中位数、P95、失败次数和持续下载速度。分别测试 Wi-Fi 和蜂窝网络。若失败率升高或 P95 恶化，两个实验变量设为 0 即可恢复原拨号时序和上行合包。
 
 ---
 

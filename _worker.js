@@ -1,4 +1,5 @@
-﻿const Version = '2026-12-27 21:46:32';
+﻿const Version = '2026-12-27 22:28:17';
+import { connect as cloudflareConnect } from 'cloudflare:sockets';
 let 缓存SOCKS5白名单 = null, 调试日志打印 = false;
 let SOCKS5白名单 = ['*tapecontent.net', '*cloudatacdn.com', '*loadshare.org', '*cdn-centaurus.com', 'scholar.google.com'];
 const Pages静态页面 = 'https://edt-pages.github.io', EDT_版本号 = Number(String(Version).replace(/\D+/g, ''));
@@ -8,8 +9,12 @@ const 上行合包目标字节 = 20 * 1024, 上行队列最大字节 = 16 * 1024
 const 下行Grain包字节 = 32 * 1024, 下行Grain尾部阈值 = 512, 下行Grain低水位字节 = Math.max(4096, 下行Grain尾部阈值 * 12), 下行Grain最大等待轮次 = 4;
 const TCP并发拨号上限 = 3, 反代并发拨号上限 = 3, TCP并发拨号默认值 = 2, 反代并发拨号默认值 = 1;
 const DNS转发超时毫秒 = 5000, 外部请求默认超时毫秒 = 8000, TCP连接超时毫秒 = 2000;
-const DoH响应最大字节 = 64 * 1024;
+const DoH响应最大字节 = 64 * 1024, CIDR响应最大字节 = 256 * 1024, CF用量响应最大字节 = 512 * 1024;
+const 订阅转换响应最大字节 = 4 * 1024 * 1024, 外部订阅响应最大字节 = 2 * 1024 * 1024;
+const 原始DNSDoH服务 = 'https://cloudflare-dns.com/dns-query';
 let CF使用量缓存 = { key: '', data: null, expiresAt: 0, pending: null };
+const CIDR内容缓存 = new Map();
+const KV原始内容缓存 = new WeakMap();
 ///////////////////////////////////////////////////////查杀特征码///////////////////////////////////////////////
 const 特征码字典 = [
 	(Proxy.name + "IP").toUpperCase(),
@@ -33,10 +38,11 @@ export default {
 		const upgradeHeader = (request.headers.get('Upgrade') || '').toLowerCase(), contentType = (request.headers.get('content-type') || '').toLowerCase();
 		const 管理员密码 = env.ADMIN || env.admin || env.PASSWORD || env.password || env.pswd || env.TOKEN || env.KEY || env.UUID || env.uuid;
 		const 加密秘钥 = env.KEY || '勿动此默认密钥，有需求请自行通过添加变量KEY进行修改';
-		const userIDMD5 = await MD5MD5(管理员密码 + 加密秘钥);
 		const uuidRegex = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/;
 		const envUUID = env.UUID || env.uuid;
-		const userID = (envUUID && uuidRegex.test(envUUID)) ? envUUID.toLowerCase() : [userIDMD5.slice(0, 8), userIDMD5.slice(8, 12), '4' + userIDMD5.slice(13, 16), '8' + userIDMD5.slice(17, 20), userIDMD5.slice(20)].join('-');
+		const 固定UUID = envUUID && uuidRegex.test(envUUID);
+		const userIDMD5 = 固定UUID ? null : await MD5MD5(管理员密码 + 加密秘钥);
+		const userID = 固定UUID ? envUUID.toLowerCase() : [userIDMD5.slice(0, 8), userIDMD5.slice(8, 12), '4' + userIDMD5.slice(13, 16), '8' + userIDMD5.slice(17, 20), userIDMD5.slice(20)].join('-');
 		const hosts = env.HOST ? (await 整理成数组(env.HOST)).map(h => h.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0]) : [url.hostname];
 		const host = hosts[0];
 		const 访问路径 = url.pathname.slice(1).toLowerCase();
@@ -46,6 +52,8 @@ export default {
 		let 当前TCP并发拨号数 = Math.min(TCP并发拨号上限, Math.max(1, Number(env.TCP_CONCURRENT_DIAL) || TCP并发拨号默认值));
 		if (!env.TCP_CONCURRENT_DIAL && 识别运营商(request) === 'cmcc') 当前TCP并发拨号数 = 1;
 		const 当前拨号配置 = { TCP并发拨号数: 当前TCP并发拨号数, 反代并发拨号数: 当前反代并发拨号数, 预加载竞速拨号: 当前预加载竞速拨号 };
+		当前拨号配置.错峰毫秒 = Math.min(500, Math.max(0, Math.floor(Number(env.TCP_RACE_DELAY_MS) || 0)));
+		当前拨号配置.直通上行 = ['1', 'true'].includes(env.XHTTP_DIRECT_PIPE);
 		let 默认反代IP = (`${request.cf.colo}.${特征码字典[0]}.${特征码字典[1]}SsSs.nEt`).toLowerCase(), 默认反代兜底 = true;
 		if (env.PROXYIP) {
 			const proxyIPs = await 整理成数组(env.PROXYIP);
@@ -241,6 +249,7 @@ export default {
 
 								// 保存到 KV
 								await env.KV.put('config.json', JSON.stringify(newConfig, null, 2));
+								失效KV短缓存(env.KV, 'config.json');
 								ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Save_Config', config_JSON));
 								return new Response(JSON.stringify({ success: true, message: '配置已保存' }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 							} catch (error) {
@@ -267,6 +276,7 @@ export default {
 
 								// 保存到 KV
 								await env.KV.put('cf.json', JSON.stringify(CF_JSON, null, 2));
+								失效KV短缓存(env.KV, 'cf.json');
 								ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Save_Config', config_JSON));
 								return new Response(JSON.stringify({ success: true, message: '配置已保存' }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 							} catch (error) {
@@ -279,9 +289,11 @@ export default {
 								if (newConfig.init && newConfig.init === true) {
 									const TG_JSON = { BotToken: null, ChatID: null };
 									await env.KV.put('tg.json', JSON.stringify(TG_JSON, null, 2));
+									失效KV短缓存(env.KV, 'tg.json');
 								} else {
 									if (!newConfig.BotToken || !newConfig.ChatID) return new Response(JSON.stringify({ error: '配置不完整' }), { status: 400, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 									await env.KV.put('tg.json', JSON.stringify(newConfig, null, 2));
+									失效KV短缓存(env.KV, 'tg.json');
 								}
 								ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Save_Config', config_JSON));
 								return new Response(JSON.stringify({ success: true, message: '配置已保存' }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
@@ -293,6 +305,7 @@ export default {
 							try {
 								const customIPs = await request.text();
 								await env.KV.put('ADD.txt', customIPs);// 保存到 KV
+								失效KV短缓存(env.KV, 'ADD.txt');
 								ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Save_Custom_IPs', config_JSON));
 								return new Response(JSON.stringify({ success: true, message: '自定义IP已保存' }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 							} catch (error) {
@@ -303,7 +316,7 @@ export default {
 					} else if (访问路径 === 'admin/config.json') {// 处理 admin/config.json 请求，返回JSON
 						return new Response(JSON.stringify(config_JSON, null, 2), { status: 200, headers: { 'Content-Type': 'application/json' } });
 					} else if (区分大小写访问路径 === 'admin/ADD.txt') {// 处理 admin/ADD.txt 请求，返回本地优选IP
-						let 本地优选IP = await env.KV.get('ADD.txt') || 'null';
+						let 本地优选IP = await 读取KV短缓存(env.KV, 'ADD.txt') || 'null';
 						if (本地优选IP == 'null') 本地优选IP = (await 生成随机IP(request, config_JSON.优选订阅生成.本地IP库.随机数量, config_JSON.优选订阅生成.本地IP库.指定端口))[1];
 						return new Response(本地优选IP, { status: 200, headers: { 'Content-Type': 'text/plain;charset=utf-8', 'asn': request.cf.asn } });
 					} else if (访问路径 === 'admin/cf.json') {// CF配置文件
@@ -364,25 +377,24 @@ export default {
 						if (!ua.includes('mozilla')) responseHeaders["Content-Disposition"] = `attachment; filename*=utf-8''${encodeURIComponent(config_JSON.优选订阅生成.SUBNAME)}`;
 						const 协议类型 = ((url.searchParams.has('surge') || ua.includes('surge')) && config_JSON.协议类型 !== 'ss') ? 'tro' + 'jan' : config_JSON.协议类型;
 						let 订阅内容 = '';
-						const 原生Clash请求 = 订阅类型 === 'clash' && (url.searchParams.has('native') || ['1', 'true'].includes(env.NATIVE_CLASH));
+						const 启用选项 = (key, fallback) => ['1', 'true', ''].includes(url.searchParams.get(key) ?? fallback ?? '0');
+						const 原生Clash请求 = 用户客户端请求订阅 && 订阅类型 === 'clash' && 启用选项('native', env.NATIVE_CLASH);
 						if (原生Clash请求) {
 							if (!config_JSON.优选订阅生成.local) return new Response('native Clash subscription requires local best-IP mode', { status: 400 });
-							const 本地优选列表 = config_JSON.优选订阅生成.本地IP库.随机IP
-								? (await 生成随机IP(request, config_JSON.优选订阅生成.本地IP库.随机数量, config_JSON.优选订阅生成.本地IP库.指定端口))[0]
-								: await env.KV.get('ADD.txt') ? await 整理成数组(await env.KV.get('ADD.txt')) : (await 生成随机IP(request, config_JSON.优选订阅生成.本地IP库.随机数量, config_JSON.优选订阅生成.本地IP库.指定端口))[0];
+							const 本地优选列表 = await 获取本地优选列表(env, request, config_JSON);
 							const 原生节点列表 = 本地优选列表.filter(item => typeof item === 'string' && !item.includes('://') && !/^sub\s*=/i.test(item));
-							订阅内容 = 生成Clash原生配置(config_JSON, 原生节点列表);
+							const 强制XHTTP = 启用选项('xhttp', env.NATIVE_XHTTP);
+							const 原生配置 = 强制XHTTP && String(config_JSON.协议类型 || '').toLowerCase() === 'vless'
+								? { ...config_JSON, 传输协议: 'xhttp', ALPN: 'h2' }
+								: config_JSON;
+							订阅内容 = 生成Clash原生配置(原生配置, 原生节点列表);
 							if (!订阅内容) return new Response('no valid local nodes', { status: 503 });
 						} else if (订阅类型 === 'mixed') {
 							const TLS分片参数 = config_JSON.TLS分片 == 'Shadowrocket' ? `&fragment=${encodeURIComponent('1,40-60,30-50,tlshello')}` : config_JSON.TLS分片 == 'Happ' ? `&fragment=${encodeURIComponent('3,1,tlshello')}` : '';
 							let 完整优选IP = [], 其他节点LINK = '', 反代IP池 = [];
 
 							if (!url.searchParams.has('sub') && config_JSON.优选订阅生成.local) { // 本地生成订阅
-								const 完整优选列表 = config_JSON.优选订阅生成.本地IP库.随机IP ? (
-									await 生成随机IP(request, config_JSON.优选订阅生成.本地IP库.随机数量, config_JSON.优选订阅生成.本地IP库.指定端口)
-								)[0] : await env.KV.get('ADD.txt') ? await 整理成数组(await env.KV.get('ADD.txt')) : (
-									await 生成随机IP(request, config_JSON.优选订阅生成.本地IP库.随机数量, config_JSON.优选订阅生成.本地IP库.指定端口)
-								)[0];
+								const 完整优选列表 = await 获取本地优选列表(env, request, config_JSON);
 								const 优选API = [], 优选IP = [], 其他节点 = [];
 								for (const 元素 of 完整优选列表) {
 									if (元素.toLowerCase().startsWith('sub://')) {
@@ -483,7 +495,7 @@ export default {
 							try {
 								const response = await 带超时请求(订阅转换URL, { headers: { 'User-Agent': 'Subconverter for ' + 订阅类型 + ' edge' + 'tunnel (https://github.com/' + 特征码字典[1] + '/edge' + 'tunnel) Uid/0x' + 本机标识头 + ' Version/' + EDT_版本号 } }, 10000);
 								if (response.ok) {
-									订阅内容 = await withTimeout(response.text(), 10000, 'subconverter response timed out');
+									订阅内容 = await 读取限制响应文本(response, 订阅转换响应最大字节, 10000, 'subconverter response timed out');
 									if (url.searchParams.has('surge') || ua.includes('surge')) 订阅内容 = Surge订阅配置文件热补丁(订阅内容, url.protocol + '//' + url.host + '/sub?token=' + 订阅TOKEN + '&surge', config_JSON);
 								} else return new Response('订阅转换后端异常：' + response.statusText, { status: response.status });
 							} catch (error) {
@@ -491,7 +503,7 @@ export default {
 							}
 						}
 
-						if (!ua.includes('subconverter') && 用户客户端请求订阅) {
+						if (!原生Clash请求 && !ua.includes('subconverter') && 用户客户端请求订阅) {
 							const 打乱后HOSTS = [...config_JSON.HOSTS].sort(() => Math.random() - 0.5);
 							let 替换域名计数 = 0, 当前随机HOST = null;
 							订阅内容 = 订阅内容
@@ -688,6 +700,9 @@ async function 处理埃克斯HTTP请求(request, yourUUID, 反代上下文 = {}
 	}
 
 	const 上行Promise = (async () => {
+		if (反代上下文.拨号配置?.直通上行) {
+			return request.body.pipeTo(socket.writable, { signal: abortController.signal });
+		}
 		const 上行合包器 = 创建上行Grain合包流();
 		const 搬运Promise = 上行合包器.readable.pipeTo(socket.writable, { signal: abortController.signal });
 		void 搬运Promise.catch(清理);
@@ -776,7 +791,7 @@ function 处理埃克斯HTTPUDP请求(首包, reader, request, 反代上下文, 
 				}
 				if (!(首包.协议 === 'trojan' && 木马UDP上下文.反代地址) && 首包.rawData?.byteLength) {
 					if (首包.协议 === 'trojan') await 转发木马UDP数据(首包.rawData, 叉桥, 木马UDP上下文, request);
-					else await forwardataudp(首包.rawData, 叉桥, udpRespHeader, request);
+					else await forwardataudp(首包.rawData, 叉桥, udpRespHeader, request, 木马UDP上下文);
 					udpRespHeader = null;
 				}
 				while (true) {
@@ -784,7 +799,7 @@ function 处理埃克斯HTTPUDP请求(首包, reader, request, 反代上下文, 
 					if (done) break;
 					if (!value || value.byteLength === 0) continue;
 					if (首包.协议 === 'trojan') await 转发木马UDP数据(value, 叉桥, 木马UDP上下文, request);
-					else await forwardataudp(value, 叉桥, udpRespHeader, request);
+					else await forwardataudp(value, 叉桥, udpRespHeader, request, 木马UDP上下文);
 					udpRespHeader = null;
 				}
 			} catch (err) {
@@ -904,12 +919,12 @@ async function 读取埃克斯HTTP首包(reader, token) {
 		};
 	};
 
+	let 密码哈希字节;
 	const 尝试解析木马首包 = (data) => {
-		const 密码哈希 = sha224(token);
-		const 密码哈希字节 = new TextEncoder().encode(密码哈希);
 		const length = data.byteLength;
 		if (length < 58) return { 状态: 'need_more' };
 		if (data[56] !== 0x0d || data[57] !== 0x0a) return { 状态: 'invalid' };
+		密码哈希字节 ??= new TextEncoder().encode(sha224(token));
 		for (let i = 0; i < 56; i++) {
 			if (data[i] !== 密码哈希字节[i]) return { 状态: 'invalid' };
 		}
@@ -966,43 +981,75 @@ async function 读取埃克斯HTTP首包(reader, token) {
 		};
 	};
 
-	let buffer = new Uint8Array(1024);
-	let offset = 0;
-
+	let partial = null, used = 0;
 	while (true) {
 		const { value, done } = await reader.read();
-		if (done) {
-			if (offset === 0) return null;
-			break;
+		if (done) return null;
+		if (!value?.byteLength) continue;
+		let data = 数据转Uint8Array(value);
+		if (partial) {
+			if (used + data.length > partial.length) {
+				const expanded = new Uint8Array(used + data.length);
+				expanded.set(partial.subarray(0, used));
+				partial = expanded;
+			}
+			partial.set(data, used);
+			data = partial.subarray(0, used + data.length);
 		}
-
-		const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
-		if (offset + chunk.byteLength > buffer.byteLength) {
-			const newBuffer = new Uint8Array(Math.max(buffer.byteLength * 2, offset + chunk.byteLength));
-			newBuffer.set(buffer.subarray(0, offset));
-			buffer = newBuffer;
+		const vless = 尝试解析魏烈思首包(data);
+		if (vless.状态 === 'ok') return { ...vless.结果, reader };
+		const trojan = 尝试解析木马首包(data);
+		if (trojan.状态 === 'ok') return { ...trojan.结果, reader };
+		if (vless.状态 === 'invalid' && trojan.状态 === 'invalid') return null;
+		// 两种握手头（含可选字段和域名）均小于 1 KiB。完整首包无需拷贝。
+		if (data.length >= 1024) return null;
+		if (!partial) {
+			partial = new Uint8Array(1024);
+			partial.set(data);
 		}
-
-		buffer.set(chunk, offset);
-		offset += chunk.byteLength;
-
-		const 当前数据 = buffer.subarray(0, offset);
-		const 木马结果 = 尝试解析木马首包(当前数据);
-		if (木马结果.状态 === 'ok') return { ...木马结果.结果, reader };
-
-		const 魏烈思结果 = 尝试解析魏烈思首包(当前数据);
-		if (魏烈思结果.状态 === 'ok') return { ...魏烈思结果.结果, reader };
-
-		if (木马结果.状态 === 'invalid' && 魏烈思结果.状态 === 'invalid') return null;
+		used = data.length;
 	}
-
-	const 最终数据 = buffer.subarray(0, offset);
-	const 最终木马结果 = 尝试解析木马首包(最终数据);
-	if (最终木马结果.状态 === 'ok') return { ...最终木马结果.结果, reader };
-	const 最终魏烈思结果 = 尝试解析魏烈思首包(最终数据);
-	if (最终魏烈思结果.状态 === 'ok') return { ...最终魏烈思结果.结果, reader };
-	return null;
 }
+// 传输块边界与协议帧无关。连续帧直接借用输入视图，只有跨块帧才分配缓冲。
+function 创建长度帧解析器(grpc = false) {
+	const header = new Uint8Array(grpc ? 5 : 2);
+	const view = new DataView(header.buffer);
+	let head = 0, length = 0, used = 0, partial = null;
+	return function* 解析(chunk) {
+		const data = 数据转Uint8Array(chunk);
+		let i = 0;
+		while (i < data.length) {
+			if (head < header.length) {
+				while (head < header.length && i < data.length) header[head++] = data[i++];
+				if (head < header.length) return;
+				length = grpc ? view.getUint32(1) : view.getUint16(0);
+				if (grpc && (header[0] !== 0 || length > 上行队列最大字节)) throw new Error('invalid gRPC frame');
+				if (!length) { head = 0; continue; }
+			}
+			const n = Math.min(length - used, data.length - i);
+			if (!n) return;
+			let frame;
+			if (n === length) {
+				frame = data.subarray(i, i + n);
+			} else {
+				if (!partial || partial.length < used + n) {
+					const next = new Uint8Array(Math.min(length, Math.max(1024, used + n, used * 2)));
+					if (partial) next.set(partial.subarray(0, used));
+					partial = next;
+				}
+				partial.set(data.subarray(i, i + n), used);
+				frame = partial;
+			}
+			i += n;
+			used += n;
+			if (used < length) return;
+			head = used = 0;
+			partial = null;
+			yield frame;
+		}
+	};
+}
+
 ///////////////////////////////////////////////////////////////////////gRPC传输数据///////////////////////////////////////////////
 async function 处理gRPC请求(request, yourUUID, 反代上下文 = {}) {
 	if (!request.body) return new Response('Bad Request', { status: 400 });
@@ -1159,22 +1206,12 @@ async function 处理gRPC请求(request, yourUUID, 反代上下文 = {}) {
 
 			let 转发失败 = false;
 			try {
-				let pending = new Uint8Array(0);
+				const 解析帧 = 创建长度帧解析器(true);
 				while (true) {
 					const { done, value } = await reader.read();
 					if (done) break;
 					if (!value || value.byteLength === 0) continue;
-					const 当前块 = value instanceof Uint8Array ? value : new Uint8Array(value);
-					const merged = new Uint8Array(pending.length + 当前块.length);
-					merged.set(pending, 0);
-					merged.set(当前块, pending.length);
-					pending = merged;
-					while (pending.byteLength >= 5) {
-						const grpcLen = ((pending[1] << 24) >>> 0) | (pending[2] << 16) | (pending[3] << 8) | pending[4];
-						const frameSize = 5 + grpcLen;
-						if (pending.byteLength < frameSize) break;
-						const grpcPayload = pending.subarray(5, frameSize);
-						pending = pending.slice(frameSize);
+					for (const grpcPayload of 解析帧(value)) {
 						if (!grpcPayload.byteLength) continue;
 						let payload = grpcPayload;
 						if (payload.byteLength >= 2 && payload[0] === 0x0a) {
@@ -1195,7 +1232,7 @@ async function 处理gRPC请求(request, yourUUID, 反代上下文 = {}) {
 						if (!payload.byteLength) continue;
 						if (isDnsQuery) {
 							if (判断是否是木马) await 转发木马UDP数据(payload, grpcBridge, 木马UDP上下文, request);
-							else await forwardataudp(payload, grpcBridge, null, request);
+							else await forwardataudp(payload, grpcBridge, null, request, 木马UDP上下文);
 							continue;
 						}
 						if (remoteConnWrapper.socket || remoteConnWrapper.connectingPromise) {
@@ -1240,7 +1277,7 @@ async function 处理gRPC请求(request, yourUUID, 反代上下文 = {}) {
 								const rawData = rawClientData;
 								if (isDnsQuery) {
 									if (判断是否是木马) await 转发木马UDP数据(rawData, grpcBridge, 木马UDP上下文, request);
-									else await forwardataudp(rawData, grpcBridge, null, request);
+									else await forwardataudp(rawData, grpcBridge, null, request, 木马UDP上下文);
 								}
 								else await forwardataTCP(hostname, port, rawData, grpcBridge, null, remoteConnWrapper, yourUUID, request, 反代上下文);
 							}
@@ -1664,7 +1701,7 @@ async function 处理WS请求(request, yourUUID, url, 反代上下文 = {}) {
 		let 当前块字节 = null;
 		if (isDnsQuery) {
 			if (判断是否是木马) return await 转发木马UDP数据(chunk, serverSock, 木马UDP上下文, request);
-			return await forwardataudp(chunk, serverSock, null, request);
+			return await forwardataudp(chunk, serverSock, null, request, 木马UDP上下文);
 		}
 		if (判断协议类型 === 'ss') {
 			await 处理SS数据(chunk);
@@ -1728,7 +1765,7 @@ async function 处理WS请求(request, yourUUID, url, 反代上下文 = {}) {
 			const rawData = rawClientData;
 			if (isDnsQuery) {
 				if (判断是否是木马) return 转发木马UDP数据(rawData, serverSock, 木马UDP上下文, request);
-				return forwardataudp(rawData, serverSock, respHeader, request);
+				return forwardataudp(rawData, serverSock, respHeader, request, 木马UDP上下文);
 			}
 			await forwardataTCP(hostname, port, rawData, serverSock, respHeader, remoteConnWrapper, yourUUID, request, 反代上下文);
 		}
@@ -2102,39 +2139,11 @@ async function 转发木马UDP数据(chunk, webSocket, 上下文, request) {
 		if (port !== 53) throw new Error('UDP is not supported');
 		if (!payload.byteLength) continue;
 
-		let tcpDNS查询 = payload;
-		if (payload.byteLength < 2 || ((payload[0] << 8) | payload[1]) !== payload.byteLength - 2) {
-			tcpDNS查询 = new Uint8Array(payload.byteLength + 2);
-			tcpDNS查询[0] = (payload.byteLength >>> 8) & 0xff;
-			tcpDNS查询[1] = payload.byteLength & 0xff;
-			tcpDNS查询.set(payload, 2);
+		const answer = await 解析DNS报文(payload, request);
+		if (answer && webSocket.readyState === WebSocket.OPEN) {
+			const header = new Uint8Array([answer.length >>> 8, answer.length & 255, 13, 10]);
+			await WebSocket发送并等待(webSocket, 拼接字节数据(地址端口头, header, answer));
 		}
-
-		const dns响应上下文 = { 缓存: new Uint8Array(0) };
-		await forwardataudp(tcpDNS查询, webSocket, null, request, (dnsRespChunk) => {
-			const 当前响应块 = 数据转Uint8Array(dnsRespChunk);
-			const 响应输入 = dns响应上下文.缓存.byteLength ? 拼接字节数据(dns响应上下文.缓存, 当前响应块) : 当前响应块;
-			const 响应帧列表 = [];
-			let responseCursor = 0;
-			while (responseCursor + 2 <= 响应输入.byteLength) {
-				const dnsLen = (响应输入[responseCursor] << 8) | 响应输入[responseCursor + 1];
-				const dnsStart = responseCursor + 2;
-				const dnsEnd = dnsStart + dnsLen;
-				if (dnsEnd > 响应输入.byteLength) break;
-				const dnsPayload = 响应输入.slice(dnsStart, dnsEnd);
-				const frame = new Uint8Array(地址端口头.byteLength + 4 + dnsPayload.byteLength);
-				frame.set(地址端口头, 0);
-				frame[地址端口头.byteLength] = (dnsPayload.byteLength >>> 8) & 0xff;
-				frame[地址端口头.byteLength + 1] = dnsPayload.byteLength & 0xff;
-				frame[地址端口头.byteLength + 2] = 0x0d;
-				frame[地址端口头.byteLength + 3] = 0x0a;
-				frame.set(dnsPayload, 地址端口头.byteLength + 4);
-				响应帧列表.push(frame);
-				responseCursor = dnsEnd;
-			}
-			dns响应上下文.缓存 = 响应输入.slice(responseCursor);
-			return 响应帧列表.length ? 响应帧列表 : new Uint8Array(0);
-		});
 	}
 
 	if (上下文) 上下文.缓存 = input.slice(cursor);
@@ -2245,21 +2254,6 @@ async function forwardataTCP(host, portNum, rawData, ws, respHeader, remoteConnW
 		return true;
 	};
 
-	async function 等待连接建立(remoteSock, timeoutMs = 连接超时毫秒) {
-		await withTimeout(remoteSock.opened, timeoutMs, '连接超时');
-	}
-
-	async function 打开TCP连接(address, port) {
-		const remoteSock = TCP连接({ hostname: address, port });
-		try {
-			await 等待连接建立(remoteSock);
-			return remoteSock;
-		} catch (err) {
-			try { remoteSock?.close?.() } catch (e) { }
-			throw err;
-		}
-	}
-
 	async function 写入首包(remoteSock, data) {
 		if (有效数据长度(data) <= 0) return;
 		const writer = remoteSock.writable.getWriter();
@@ -2267,27 +2261,54 @@ async function forwardataTCP(host, portNum, rawData, ws, respHeader, remoteConnW
 		finally { try { writer.releaseLock() } catch (e) { } }
 	}
 
-	async function 并发打开候选连接(候选列表) {
-		if (候选列表.length === 1) {
-			const 候选 = 候选列表[0];
-			return { socket: await 打开TCP连接(候选.hostname, 候选.port), candidate: 候选 };
-		}
-		const attempts = 候选列表.map(候选 => 打开TCP连接(候选.hostname, 候选.port).then(socket => ({ socket, candidate: 候选 })));
-		let winner = null;
-		try {
-			winner = await Promise.any(attempts);
-			return winner;
-		} finally {
-			if (winner) {
-				for (const attempt of attempts) {
-					attempt.then(({ socket }) => {
-						if (socket !== winner.socket) {
-							try { socket?.close?.() } catch (e) { }
-						}
-					}).catch(() => { });
+	// 竞速只负责建连。胜出后立即释放尚在握手的连接，首包仅交给胜者。
+	function 并发打开候选连接(候选列表, delay = 0) {
+		return new Promise((resolve, reject) => {
+			const active = new Map();
+			let index = 0, nextTimer, settled = false;
+			function release(socket) {
+				clearTimeout(active.get(socket));
+				active.delete(socket);
+				try { socket.close()?.catch(() => {}); } catch {}
+			}
+			function failed(socket, error) {
+				if (settled || (socket && !active.has(socket))) return;
+				if (socket) release(socket);
+				if (index < 候选列表.length) launch();
+				else if (!active.size) {
+					settled = true;
+					clearTimeout(nextTimer);
+					reject(error);
 				}
 			}
-		}
+			function launch() {
+				clearTimeout(nextTimer);
+				if (settled || index >= 候选列表.length) return;
+				const candidate = 候选列表[index++];
+				let socket;
+				try {
+					socket = TCP连接({ hostname: candidate.hostname, port: candidate.port });
+				} catch (err) {
+					failed(null, err);
+					return;
+				}
+				active.set(socket, setTimeout(() => failed(socket, new Error('连接超时')), 连接超时毫秒));
+				Promise.resolve(socket.opened).then(() => {
+					if (settled || !active.has(socket)) return;
+					settled = true;
+					clearTimeout(nextTimer);
+					clearTimeout(active.get(socket));
+					active.delete(socket);
+					for (const loser of active.keys()) release(loser);
+					resolve({ socket, candidate });
+				}, err => failed(socket, err));
+				if (index < 候选列表.length) {
+					if (delay) nextTimer = setTimeout(launch, delay);
+					else launch();
+				}
+			}
+			launch();
+		});
 	}
 
 	async function 构建预加载竞速候选列表(address, port) {
@@ -2329,7 +2350,7 @@ async function forwardataTCP(host, portNum, rawData, ws, respHeader, remoteConnW
 			: `[TCP直连] 并发尝试 ${候选列表.length} 路: ${address}:${port}`);
 		let socket = null;
 		try {
-			const 连接结果 = await 并发打开候选连接(候选列表);
+			const 连接结果 = await 并发打开候选连接(候选列表, 拨号配置.错峰毫秒);
 			socket = 连接结果.socket;
 			if (预加载候选列表) {
 				const winner = 连接结果.candidate;
@@ -2493,81 +2514,82 @@ async function forwardataTCP(host, portNum, rawData, ws, respHeader, remoteConnW
 	}
 }
 
-async function forwardataudp(udpChunk, webSocket, respHeader, request, 响应封装器 = null) {
-	const 原始请求数据 = 数据转Uint8Array(udpChunk);
-	if (!原始请求数据.byteLength) return;
-	if (!响应封装器 && 原始请求数据.byteLength > 0xffff) throw new Error('DNS request is too large');
-	// Trojan UDP 已经携带 TCP-DNS 长度前缀；VLESS/XHTTP/gRPC 的 DNS 负载没有，必须在这里补齐。
-	const 请求数据 = 响应封装器
-		? 原始请求数据
-		: (() => {
-			const framed = new Uint8Array(原始请求数据.byteLength + 2);
-			framed[0] = (原始请求数据.byteLength >>> 8) & 0xff;
-			framed[1] = 原始请求数据.byteLength & 0xff;
-			framed.set(原始请求数据, 2);
-			return framed;
-		})();
-	log(`[UDP转发] 收到 DNS 请求: ${原始请求数据.byteLength}B -> 8.8.4.4:53`);
-	let tcpSocket = null, reader = null, writer = null;
-	let 魏烈思Header = respHeader;
-	let 上游响应缓存 = new Uint8Array(0), 已发送响应 = false;
-	const 发送响应片段 = async (封装结果) => {
-		const 发送片段列表 = Array.isArray(封装结果) ? 封装结果 : [封装结果];
-		let 已发送 = false;
-		if (webSocket.readyState !== WebSocket.OPEN) return true;
-		for (const fragment of 发送片段列表) {
-			const 转发响应 = 数据转Uint8Array(fragment);
-			if (!转发响应.byteLength) continue;
-			已发送 = true;
-			if (魏烈思Header) {
-				const response = new Uint8Array(魏烈思Header.length + 转发响应.byteLength);
-				response.set(魏烈思Header, 0);
-				response.set(转发响应, 魏烈思Header.length);
-				await WebSocket发送并等待(webSocket, response.buffer);
-				魏烈思Header = null;
-			} else {
-				await WebSocket发送并等待(webSocket, 转发响应);
-			}
-		}
-		return 已发送;
-	};
+async function 请求原始DNSDoH(查询报文) {
+	const query = 数据转Uint8Array(查询报文);
+	if (query.byteLength < 12 || query.byteLength > 0xffff) return null;
 	try {
-		const TCP连接 = 创建请求TCP连接器(request);
-		tcpSocket = TCP连接({ hostname: '8.8.4.4', port: 53 });
-		await withTimeout(tcpSocket.opened, DNS转发超时毫秒, 'DNS upstream connect timed out');
-		writer = tcpSocket.writable.getWriter();
-		await withTimeout(writer.write(请求数据), DNS转发超时毫秒, 'DNS upstream write timed out');
-		writer.releaseLock();
-		writer = null;
-		log(`[UDP转发] DNS 请求已写入上游: ${原始请求数据.byteLength}B`);
-		reader = tcpSocket.readable.getReader();
-		while (!已发送响应) {
-			const { done, value } = await withTimeout(reader.read(), DNS转发超时毫秒, 'DNS upstream response timed out');
-			if (done) break;
-			const 当前响应 = 数据转Uint8Array(value);
-			if (!当前响应.byteLength) continue;
-			log(`[UDP转发] 收到 DNS 响应: ${当前响应.byteLength}B`);
-			if (响应封装器) {
-				已发送响应 = await 发送响应片段(await 响应封装器(当前响应));
-				continue;
-			}
-			上游响应缓存 = 拼接字节数据(上游响应缓存, 当前响应);
-			while (上游响应缓存.byteLength >= 2) {
-				const dnsLength = (上游响应缓存[0] << 8) | 上游响应缓存[1];
-				if (上游响应缓存.byteLength < dnsLength + 2) break;
-				const dnsPayload = 上游响应缓存.slice(2, dnsLength + 2);
-				上游响应缓存 = 上游响应缓存.slice(dnsLength + 2);
-				已发送响应 = await 发送响应片段(dnsPayload);
-				if (已发送响应) break;
-			}
+		const response = await 带超时请求(原始DNSDoH服务, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/dns-message',
+				'Accept': 'application/dns-message',
+			},
+			body: query,
+		}, 1500);
+		if (!response.ok) {
+			response.body?.cancel().catch(() => {});
+			return null;
 		}
+		const result = await 读取限制响应字节(response, 65535, 1500, 'raw DNS DoH response timed out');
+		return 匹配DNS响应(query, result) && !(result[2] & 2) && (result[3] & 15) !== 2 ? result : null;
 	} catch (error) {
-		log(`[UDP转发] DNS 转发失败: ${error?.message || error}`);
+		log(`[UDP转发] DoH DNS 快路径失败: ${error?.message || error}`);
+		return null;
+	}
+}
+
+function DNS长度帧(payload) {
+	return 拼接字节数据(new Uint8Array([payload.length >>> 8, payload.length & 255]), payload);
+}
+
+function 匹配DNS响应(query, result) {
+	return result.length >= 12 && result.length <= 65535 && (result[2] & 0x80) !== 0
+		&& result[0] === query[0] && result[1] === query[1];
+}
+
+// 上游只处理 DNS 报文本身。VLESS 和 Trojan 各自负责传输层封装。
+async function 解析DNS报文(query, request) {
+	if (query.length < 12 || query.length > 65535 || (query[2] & 0x80)) return null;
+	const result = await 请求原始DNSDoH(query);
+	if (result) return result;
+	let socket, reader, writer;
+	try {
+		socket = 创建请求TCP连接器(request)({ hostname: '8.8.4.4', port: 53 });
+		return await withTimeout((async () => {
+			await socket.opened;
+			writer = socket.writable.getWriter();
+			await writer.write(DNS长度帧(query));
+			writer.releaseLock();
+			writer = null;
+			reader = socket.readable.getReader();
+			const parse = 创建长度帧解析器();
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) return null;
+				for (const answer of parse(value)) return 匹配DNS响应(query, answer) ? answer : null;
+			}
+		})(), DNS转发超时毫秒, 'TCP DNS timed out');
+	} catch (err) {
+		log('[DNS] TCP fallback failed', err.message);
+		return null;
 	} finally {
-		try { await reader?.cancel() } catch (e) { }
-		try { reader?.releaseLock() } catch (e) { }
-		try { writer?.releaseLock() } catch (e) { }
-		try { tcpSocket?.close?.() } catch (e) { }
+		try { reader?.cancel().catch(() => {}); } catch {}
+		try { reader?.releaseLock(); } catch {}
+		try { writer?.releaseLock(); } catch {}
+		try { socket?.close()?.catch(() => {}); } catch {}
+	}
+}
+
+async function forwardataudp(chunk, socket, header, request, state) {
+	state.parse ??= 创建长度帧解析器();
+	if (header) state.header = header;
+	for (const query of state.parse(chunk)) {
+		if (socket.readyState !== WebSocket.OPEN) return;
+		const answer = await 解析DNS报文(query, request);
+		if (!answer || socket.readyState !== WebSocket.OPEN) continue;
+		const frame = DNS长度帧(answer);
+		await WebSocket发送并等待(socket, state.header ? 拼接字节数据(state.header, frame) : frame);
+		state.header = null;
 	}
 }
 
@@ -3396,7 +3418,7 @@ async function httpsConnect(targetHost, targetPort, initialData, TCP连接, pars
 function 创建请求TCP连接器(request) {
 	const 请求对象 = /** @type {any} */ (request);
 	const fetcher = 请求对象?.fetcher;
-	if (!fetcher || typeof fetcher.connect !== 'function') throw new Error('request.fetcher.connect unavailable');
+	if (!fetcher || typeof fetcher.connect !== 'function') return cloudflareConnect;
 	return (options, init) => init === undefined ? fetcher.connect(options) : fetcher.connect(options, init);
 }
 ////////////////////////////////////////////TLSClient by: @Alexandre_Kojeve////////////////////////////////////////////////
@@ -4129,33 +4151,79 @@ async function withTimeout(promise, timeoutMs, message) {
 	}
 }
 
+function 获取KV缓存(KV) {
+	if (!KV原始内容缓存.has(KV)) KV原始内容缓存.set(KV, new Map());
+	return KV原始内容缓存.get(KV);
+}
+
+async function 读取KV短缓存(KV, key, ttlMs = 5000) {
+	const cache = 获取KV缓存(KV);
+	const cached = cache.get(key);
+	if (cached && cached.expiresAt > Date.now()) return cached.data;
+	if (cached?.pending) return cached.pending;
+	const entry = { pending: Promise.resolve().then(() => KV.get(key)) };
+	cache.set(key, entry);
+	try {
+		const data = await entry.pending;
+		// 后台在读操作期间保存或重置配置时，不允许旧读覆盖新值。
+		if (cache.get(key) === entry) 写入KV短缓存(KV, key, data, ttlMs);
+		return data;
+	} catch (error) {
+		if (cache.get(key) === entry) cache.delete(key);
+		throw error;
+	}
+}
+
+function 写入KV短缓存(KV, key, data, ttlMs = 5000) {
+	const cache = 获取KV缓存(KV);
+	if (data?.length > 512 * 1024) cache.delete(key);
+	else cache.set(key, { data, expiresAt: Date.now() + ttlMs });
+}
+
+function 失效KV短缓存(KV, key) {
+	获取KV缓存(KV).delete(key);
+}
+
 async function 读取限制响应字节(response, maxBytes, timeoutMs, message = 'response body timed out') {
 	const contentLength = Number(response?.headers?.get?.('content-length'));
-	if (Number.isFinite(contentLength) && contentLength > maxBytes) throw new Error('response body too large');
-	if (!response?.body) {
-		const data = new Uint8Array(await withTimeout(response.arrayBuffer(), timeoutMs, message));
-		if (data.byteLength > maxBytes) throw new Error('response body too large');
-		return data;
+	if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+		response.body?.cancel().catch(() => {});
+		throw new Error('response body too large');
 	}
+	if (!response.body) return new Uint8Array(0);
 	const reader = response.body.getReader();
-	const chunks = [];
-	let total = 0;
+	// 整个响应体共用一个截止时间，避免小块持续到达时反复重置计时器。
 	try {
-		while (true) {
-			const { done, value } = await withTimeout(reader.read(), timeoutMs, message);
-			if (done) break;
-			const chunk = 数据转Uint8Array(value);
-			total += chunk.byteLength;
-			if (total > maxBytes) throw new Error('response body too large');
-			chunks.push(chunk);
-		}
+		return await withTimeout((async () => {
+			let buffer, used = 0;
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) return buffer ? buffer.subarray(0, used) : new Uint8Array(0);
+				if (!value?.byteLength) continue;
+				const end = used + value.byteLength;
+				if (end > maxBytes) throw new Error('response body too large');
+				if (!buffer) buffer = 数据转Uint8Array(value);
+				else {
+					if (end > buffer.length) {
+						const next = new Uint8Array(Math.min(maxBytes, Math.max(1024, end, used * 2)));
+						next.set(buffer.subarray(0, used));
+						buffer = next;
+					}
+					buffer.set(value, used);
+				}
+				used = end;
+			}
+		})(), timeoutMs, message);
 	} catch (error) {
-		try { await reader.cancel(error) } catch (_) { }
+		try { reader.cancel(error).catch(() => {}); } catch {}
 		throw error;
 	} finally {
-		try { reader.releaseLock() } catch (_) { }
+		reader.releaseLock();
 	}
-	return 拼接字节数据(...chunks);
+}
+
+async function 读取限制响应文本(response, maxBytes, timeoutMs, message = 'response body timed out') {
+	return new TextDecoder().decode(await 读取限制响应字节(response, maxBytes, timeoutMs, message));
 }
 
 async function 带超时请求(input, init = {}, timeoutMs = 5000) {
@@ -4899,9 +4967,13 @@ function base64SecretDecode(encoded, secret) {
 function 获取传输协议配置(配置 = {}) {
 	const 协议类型 = String(配置.协议类型 || 'vless').toLowerCase();
 	const 传输协议配置 = String(配置.传输协议 || 'ws').toLowerCase();
-	const 传输类型 = 传输协议配置 === 'grpc' ? 'grpc' : (传输协议配置 === 'xhttp' && 协议类型 === 'vless' ? 'xhttp' : 'ws');
+	const 传输类型 = 协议类型 !== 'ss' && 传输协议配置 === 'grpc' ? 'grpc' : (传输协议配置 === 'xhttp' && 协议类型 === 'vless' ? 'xhttp' : 'ws');
 	const 是gRPC = 传输类型 === 'grpc', 是XHTTP = 传输类型 === 'xhttp';
 	const [本机标识头, 本机标识键] = 获取本机标识(配置.UUID);
+	const 原始XMUX = 配置.连接复用?.xmux && typeof 配置.连接复用.xmux === 'object' ? 配置.连接复用.xmux : {};
+	const xmux = { ...原始XMUX };
+	if (Number(xmux.maxConcurrency) > 0) delete xmux.maxConnections;
+	else delete xmux.maxConcurrency;
 	const 叉混淆JSON = {
 		"xPaddingObfsMode": true,
 		"xPaddingMethod": "tokenish",
@@ -4909,7 +4981,7 @@ function 获取传输协议配置(配置 = {}) {
 		"xPaddingHeader": 本机标识头,
 		"xPaddingKey": 本机标识键
 	};
-	if (配置.连接复用?.启用 === true) 叉混淆JSON.xmux = 配置.连接复用.xmux;
+	if (配置.连接复用?.启用 === true) 叉混淆JSON.xmux = xmux;
 	return {
 		type: 是gRPC ? (配置.gRPC模式 === 'multi' ? 'grpc&mode=multi' : 'grpc&mode=gun') : (是XHTTP ? `xhttp&mode=stream-one&extra=${encodeURIComponent(JSON.stringify(叉混淆JSON))}` : 'ws'),
 		路径字段名: 是gRPC ? 'serviceName' : 'path',
@@ -4927,28 +4999,41 @@ function 获取传输路径参数值(配置 = {}, 节点路径 = '/', 作为优�
 function 生成Clash原生配置(config_JSON = {}, 节点列表 = []) {
 	const 节点地址正则 = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
 	const yaml值 = value => JSON.stringify(String(value ?? ''));
+	const yaml数值 = value => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
 	const hosts = Array.isArray(config_JSON.HOSTS) && config_JSON.HOSTS.length ? config_JSON.HOSTS : [config_JSON.HOST || 'example.com'];
 	const protocol = String(config_JSON.协议类型 || 'vless').toLowerCase();
-	const transport = protocol === 'vless' && ['ws', 'grpc', 'xhttp'].includes(String(config_JSON.传输协议 || 'ws').toLowerCase())
-		? String(config_JSON.传输协议).toLowerCase()
-		: 'ws';
+	const transport = 获取传输协议配置(config_JSON).type.split('&')[0];
+	const usedNames = new Set();
+	const nextSuffix = new Map();
 	const udp = Boolean(config_JSON.订阅转换配置?.UDP);
 	const xhttpEnabled = transport === 'xhttp' && protocol === 'vless';
 	const alpn = String(config_JSON.ALPN || (xhttpEnabled ? 'h2' : '')).split(',').map(item => item.trim()).filter(Boolean);
 	const [本机标识头, 本机标识键] = 获取本机标识(config_JSON.UUID);
 	const xmux = config_JSON.连接复用?.xmux || {};
-	const path = 获取传输路径参数值(config_JSON, config_JSON.完整节点路径 || '/');
+	let path = 获取传输路径参数值({ ...config_JSON, 传输协议: transport }, config_JSON.完整节点路径 || '/');
+	if (protocol === 'ss') {
+		const enc = 'enc=' + encodeURIComponent(config_JSON.SS?.加密方式 || 'aes-128-gcm');
+		path = path.includes('?') ? path.replace('?', '?' + enc + '&') : path + '?' + enc;
+	}
 	const safeNodes = 节点列表.map((raw, index) => {
 		const match = String(raw || '').trim().match(节点地址正则);
 		if (!match) return null;
 		const server = match[1].replace(/^\[|\]$/g, '');
-		const port = Number(match[2] || 443);
+		let port = Number(match[2] || 443);
+		if (port < 1 || port > 65535 || (/^[\d.]+$/.test(server) && !isIPv4(server))) return null;
+		if (protocol === 'ss' && !config_JSON.SS?.TLS) {
+			port = [80, 2052, 2082, 2086, 2095, 8080][[443, 2053, 2083, 2087, 2096, 8443].indexOf(port)] ?? port;
+		}
 		const remark = (match[3] || server).replace(/[\r\n]/g, ' ').trim() || server;
 		const servername = 替换星号为随机字符(hosts[index % hosts.length] || config_JSON.HOST || 'example.com');
-		const name = `${config_JSON.优选订阅生成?.SUBNAME || 'edge'}-${remark}`;
+		const baseName = `${config_JSON.优选订阅生成?.SUBNAME || 'edge'}-${remark}`;
+		let suffix = nextSuffix.get(baseName) || 1, name = baseName;
+		while (usedNames.has(name)) name = baseName + ' (' + (++suffix) + ')';
+		nextSuffix.set(baseName, suffix);
+		usedNames.add(name);
 		const lines = [`  - name: ${yaml值(name)}`];
 		if (protocol === 'ss') {
-			lines.push('    type: ss', `    server: ${yaml值(server)}`, `    port: ${port}`, `    cipher: ${yaml值(config_JSON.SS?.加密方式 || 'aes-128-gcm')}`, `    password: ${yaml值(config_JSON.UUID)}`, '    udp: false', '    plugin: v2ray-plugin', '    plugin-opts:', '      mode: websocket', `      host: ${yaml值(servername)}`, `      path: ${yaml值(path)}`);
+			lines.push('    type: ss', `    server: ${yaml值(server)}`, `    port: ${port}`, `    cipher: ${yaml值(config_JSON.SS?.加密方式 || 'aes-128-gcm')}`, `    password: ${yaml值(config_JSON.UUID)}`, '    udp: false', '    plugin: v2ray-plugin', '    plugin-opts:', '      mode: websocket', '      mux: false', `      host: ${yaml值(servername)}`, `      path: ${yaml值(path)}`);
 			if (config_JSON.SS?.TLS) lines.push('      tls: true');
 			return { text: lines.join('\n'), name };
 		}
@@ -4971,13 +5056,18 @@ function 生成Clash原生配置(config_JSON = {}, 节点列表 = []) {
 		} else if (transport === 'xhttp') {
 			lines.push('    xhttp-opts:', `      path: ${yaml值(path)}`, `      host: ${yaml值(servername)}`, '      mode: stream-one', '      x-padding-obfs-mode: true', '      x-padding-method: tokenish', '      x-padding-placement: queryInHeader', `      x-padding-header: ${yaml值(本机标识头)}`, `      x-padding-key: ${yaml值(本机标识键)}`);
 			if (config_JSON.连接复用?.启用 === true) {
-				lines.push('      reuse-settings:', `        max-concurrency: ${yaml值(xmux.maxConcurrency || 0)}`, `        max-connections: ${yaml值(xmux.maxConnections || 0)}`, `        c-max-reuse-times: ${yaml值(xmux.cMaxReuseTimes || 0)}`, `        h-max-request-times: ${yaml值(xmux.hMaxRequestTimes || 0)}`, `        h-max-reusable-secs: ${yaml值(xmux.hMaxReusableSecs || 0)}`, `        h-keep-alive-period: ${yaml值(xmux.hKeepAlivePeriod || 0)}`);
+				const reuseLines = ['      reuse-settings:'];
+				if (Number(xmux.maxConcurrency) > 0) reuseLines.push(`        max-concurrency: ${yaml数值(xmux.maxConcurrency)}`);
+				else if (Number(xmux.maxConnections) > 0) reuseLines.push(`        max-connections: ${yaml数值(xmux.maxConnections)}`);
+				reuseLines.push(`        c-max-reuse-times: ${yaml数值(xmux.cMaxReuseTimes)}`, `        h-max-request-times: ${yaml数值(xmux.hMaxRequestTimes)}`, `        h-max-reusable-secs: ${yaml数值(xmux.hMaxReusableSecs)}`, `        h-keep-alive-period: ${Number(xmux.hKeepAlivePeriod) < 0 ? -1 : yaml数值(xmux.hKeepAlivePeriod)}`);
+				lines.push(...reuseLines);
 			}
 		}
 		return { text: lines.join('\n'), name };
 	}).filter(Boolean);
 	if (!safeNodes.length) return '';
-	return `proxies:\n${safeNodes.map(node => node.text).join('\n')}\nproxy-groups:\n  - name: ${yaml值('PROXY')}\n    type: select\n    proxies:\n${safeNodes.map(node => `      - ${yaml值(node.name)}`).join('\n')}\nrules:\n  - MATCH,PROXY\n`;
+	const nodeNames = safeNodes.map(node => `      - ${yaml值(node.name)}`).join('\n');
+	return `proxies:\n${safeNodes.map(node => node.text).join('\n')}\nproxy-groups:\n  - name: ${yaml值('AUTO')}\n    type: url-test\n    url: ${yaml值('https://www.gstatic.com/generate_204')}\n    expected-status: 204\n    interval: 300\n    tolerance: 80\n    proxies:\n${nodeNames}\n  - name: ${yaml值('PROXY')}\n    type: select\n    proxies:\n      - ${yaml值('AUTO')}\n${nodeNames}\nrules:\n  - MATCH,PROXY\n`;
 }
 
 function log(...args) {
@@ -4992,7 +5082,7 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 	const ECH_DNS = config_JSON?.ECHConfig?.DNS;
 	const 需要处理ECH = Boolean(uuid && ECH启用);
 	const gRPCUserAgent = (typeof config_JSON?.gRPCUserAgent === 'string' && config_JSON.gRPCUserAgent.trim()) ? config_JSON.gRPCUserAgent.trim() : null;
-	const 需要处理gRPC = config_JSON?.传输协议 === "grpc" && Boolean(gRPCUserAgent);
+	const 需要处理gRPC = String(config_JSON?.传输协议 || '').toLowerCase() === 'grpc' && Boolean(gRPCUserAgent);
 	const gRPCUserAgentYAML = gRPCUserAgent ? JSON.stringify(gRPCUserAgent) : null;
 	let clash_yaml = Clash_原始订阅内容.replace(/mode:\s*Rule\b/g, 'mode: rule');
 
@@ -5522,7 +5612,7 @@ async function 请求日志记录(env, request, 访问IP, 请求类型 = "Get_SU
 		const 日志内容 = { TYPE: 请求类型, IP: 访问IP, ASN: `AS${request.cf.asn || '0'} ${request.cf.asOrganization || 'Unknown'}`, CC: `${request.cf.country || 'N/A'} ${request.cf.city || 'N/A'}`, URL: 脱敏日志URL(request.url), UA: request.headers.get('User-Agent') || 'Unknown', TIME: 当前时间.getTime() };
 		if (config_JSON.TG.启用) {
 			try {
-				const TG_TXT = await env.KV.get('tg.json');
+				const TG_TXT = await 读取KV短缓存(env.KV, 'tg.json');
 				const TG_JSON = JSON.parse(TG_TXT);
 				if (TG_JSON?.BotToken && TG_JSON?.ChatID) {
 					const 请求时间 = new Date(日志内容.TIME).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
@@ -5620,7 +5710,7 @@ const DoH记录类型映射 = { A: 1, NS: 2, CNAME: 5, MX: 15, TXT: 16, AAAA: 28
 async function DoH查询(域名, 记录类型, DoH解析服务 = "https://cloudflare-dns.com/dns-query") {
 	const 规范化域名 = String(域名 || '').trim().toLowerCase().replace(/\.$/, '');
 	const 规范化记录类型 = String(记录类型 || '').trim().toUpperCase();
-	const 缓存键 = `${规范化域名}:${规范化记录类型}`;
+	const 缓存键 = `${DoH解析服务}|${规范化域名}:${规范化记录类型}`;
 	const qtype = DoH记录类型映射[规范化记录类型] || 1;
 	const 当前时间戳 = Date.now();
 	const 现缓存项 = DoH缓存[缓存键];
@@ -5677,7 +5767,8 @@ async function DoH查询(域名, 记录类型, DoH解析服务 = "https://cloudf
 		// 解析 DNS 响应报文
 		const buf = await 读取限制响应字节(response, DoH响应最大字节, 3000, 'DoH response timed out');
 		if (buf.byteLength < 12) return [];
-		const dv = new DataView(buf.buffer);
+		if (!匹配DNS响应(query, buf) || (buf[2] & 2) || (buf[3] & 15)) return [];
+		const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 		const qdcount = dv.getUint16(4);
 		const ancount = dv.getUint16(6);
 		log(`[DoH查询] 收到响应 ${域名} ${记录类型} via ${DoH解析服务} (${buf.length}字节, ${ancount}条应答)`);
@@ -5751,13 +5842,12 @@ async function DoH查询(域名, 记录类型, DoH解析服务 = "https://cloudf
 		}
 		const 耗时 = (performance.now() - 开始时间).toFixed(2);
 		log(`[DoH查询] 查询完成 ${域名} ${记录类型} via ${DoH解析服务} ${耗时}ms 共${answers.length}条结果${answers.length > 0 ? '\n' + answers.map((a, i) => `  ${i + 1}. ${a.name} type=${a.type} TTL=${a.TTL} data=${a.data}`).join('\n') : ''}`);
-		// DoH 缓存至少保留 5 分钟，响应 TTL 更长时尊重响应 TTL；空响应使用 5 分钟负缓存
+		// 不延长 DNS TTL，别名链中最短的 TTL 决定有效期。
 		const 相关记录 = answers.filter(answer => answer.type === qtype);
-		const 最小TTL = 相关记录.length > 0 ? Math.min(...相关记录.map(a => a.TTL)) : 0;
-		const 缓存TTL = Math.max(最小TTL, 5 * 60);
+		const 缓存TTL = answers.reduce((ttl, answer) => Math.min(ttl, answer.TTL), 300);
 		const 缓存过期时间 = Date.now() + 缓存TTL * 1000;
 		const 缓存数据 = 相关记录.map(answer => answer.data);
-		if (缓存数据.length > 0 || answers.length === 0) {
+		if (缓存数据.length && 缓存TTL > 0) {
 			if (Object.keys(DoH缓存).length >= DoH缓存最大条目) {
 				const 清理时间戳 = Date.now();
 				for (const [缓存条目键, 缓存条目] of Object.entries(DoH缓存)) {
@@ -5913,9 +6003,11 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 	};
 
 	try {
-		let configJSON = await env.KV.get('config.json');
+		let configJSON = await 读取KV短缓存(env.KV, 'config.json');
 		if (!configJSON || 重置配置 == true) {
-			await env.KV.put('config.json', JSON.stringify(默认配置JSON, null, 2));
+			const 默认配置文本 = JSON.stringify(默认配置JSON, null, 2);
+			await env.KV.put('config.json', 默认配置文本);
+			写入KV短缓存(env.KV, 'config.json', 默认配置文本);
 			config_JSON = 默认配置JSON;
 		} else {
 			config_JSON = JSON.parse(configJSON);
@@ -6009,14 +6101,16 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 	config_JSON.LINK = config_JSON.协议类型 === 'ss'
 		? `${config_JSON.协议类型}://${btoa(config_JSON.SS.加密方式 + ':' + userID)}@${host}:${config_JSON.SS.TLS ? '443' : '80'}?${'plu' + 'gin='}${'v' + '2'}${encodeURIComponent(`${'ray' + '-plugin'};mode=websocket;host=${host};path=${((config_JSON.完整节点路径.includes('?') ? config_JSON.完整节点路径.replace('?', '?enc=' + config_JSON.SS.加密方式 + '&') : (config_JSON.完整节点路径 + '?enc=' + config_JSON.SS.加密方式)) + (config_JSON.SS.TLS ? ';tls' : ''))};mux=0`) + ECHLINK参数}#${encodeURIComponent(config_JSON.优选订阅生成.SUBNAME)}`
 		: `${config_JSON.协议类型}://${userID}@${host}:443?security=tls&type=${传输协议 + ECHLINK参数}&${域名字段名}=${host}&fp=${config_JSON.Fingerprint}&sni=${host}&${路径字段名}=${encodeURIComponent(传输路径参数值) + TLS分片参数}&encryption=none&alpn=${encodeURIComponent(链接ALPN)}#${encodeURIComponent(config_JSON.优选订阅生成.SUBNAME)}`;
-	config_JSON.优选订阅生成.TOKEN = await MD5MD5(hostname + userID);
+	config_JSON.优选订阅生成.TOKEN = 默认配置JSON.优选订阅生成.TOKEN;
 
 	const 初始化TG_JSON = { BotToken: null, ChatID: null };
 	config_JSON.TG = { 启用: config_JSON.TG.启用 ? config_JSON.TG.启用 : false, ...初始化TG_JSON };
 	try {
-		const TG_TXT = await env.KV.get('tg.json');
+		const TG_TXT = await 读取KV短缓存(env.KV, 'tg.json');
 		if (!TG_TXT) {
-			await env.KV.put('tg.json', JSON.stringify(初始化TG_JSON, null, 2));
+			const 初始化TG文本 = JSON.stringify(初始化TG_JSON, null, 2);
+			await env.KV.put('tg.json', 初始化TG文本);
+			写入KV短缓存(env.KV, 'tg.json', 初始化TG文本);
 		} else {
 			const TG_JSON = JSON.parse(TG_TXT);
 			config_JSON.TG.ChatID = TG_JSON.ChatID ? TG_JSON.ChatID : null;
@@ -6029,14 +6123,16 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 	const 初始化CF_JSON = { Email: null, GlobalAPIKey: null, AccountID: null, APIToken: null, UsageAPI: null };
 	config_JSON.CF = { ...初始化CF_JSON, Usage: { success: false, pages: 0, workers: 0, total: 0, max: 100000 } };
 	try {
-		const CF_TXT = await env.KV.get('cf.json');
+		const CF_TXT = await 读取KV短缓存(env.KV, 'cf.json');
 		if (!CF_TXT) {
-			await env.KV.put('cf.json', JSON.stringify(初始化CF_JSON, null, 2));
+			const 初始化CF文本 = JSON.stringify(初始化CF_JSON, null, 2);
+			await env.KV.put('cf.json', 初始化CF文本);
+			写入KV短缓存(env.KV, 'cf.json', 初始化CF文本);
 		} else {
 			const CF_JSON = JSON.parse(CF_TXT);
 			const 获取缓存CF使用量 = async (cacheKey, loader) => {
 				const now = Date.now();
-				if (CF使用量缓存.key === cacheKey && CF使用量缓存.data && CF使用量缓存.expiresAt > now) return CF使用量缓存.data;
+				if (CF使用量缓存.key === cacheKey && CF使用量缓存.expiresAt > now) return CF使用量缓存.data ?? config_JSON.CF.Usage;
 				if (CF使用量缓存.key === cacheKey && CF使用量缓存.pending) return CF使用量缓存.pending;
 				const pending = Promise.resolve().then(loader).then(data => {
 					CF使用量缓存 = { key: cacheKey, data, expiresAt: Date.now() + 60 * 1000, pending: null };
@@ -6052,7 +6148,10 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 				try {
 					const Usage = await 获取缓存CF使用量(CF_TXT, async () => {
 						const response = await 带超时请求(CF_JSON.UsageAPI, {}, 5000);
-						return withTimeout(response.json(), 5000, 'CF usage response timed out');
+						if (!response.ok) throw new Error('Usage API HTTP ' + response.status);
+						const usage = JSON.parse(await 读取限制响应文本(response, CF用量响应最大字节, 5000, 'CF usage response timed out'));
+						if (!usage || typeof usage !== 'object') throw new Error('Invalid usage data');
+						return usage;
 					});
 					config_JSON.CF.Usage = Usage;
 				} catch (err) {
@@ -6074,6 +6173,25 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 
 	config_JSON.加载时间 = (performance.now() - 初始化开始时间).toFixed(2) + 'ms';
 	return config_JSON;
+}
+
+async function 获取CIDR缓存内容(cidrURL) {
+	const now = Date.now();
+	const cached = CIDR内容缓存.get(cidrURL);
+	if (cached && cached.expiresAt > now) return cached.data;
+	if (cached?.pending) return cached.pending;
+	const pending = (async () => {
+		try {
+			const response = await 带超时请求(cidrURL, {}, 5000);
+			return response.ok ? await 读取限制响应文本(response, CIDR响应最大字节, 5000, 'CIDR response timed out') : '';
+		} catch (_) {
+			return '';
+		}
+	})();
+	CIDR内容缓存.set(cidrURL, { data: cached?.data || '', expiresAt: 0, pending });
+	const data = await pending;
+	CIDR内容缓存.set(cidrURL, { data, expiresAt: Date.now() + (data ? 10 * 60 * 1000 : 15 * 1000), pending: null });
+	return data;
 }
 
 function 识别运营商(request) {
@@ -6128,8 +6246,7 @@ async function 生成随机IP(request, count = 16, 指定端口 = -1) {
 	};
 	let cidrList = [];
 	try {
-		const res = await 带超时请求(cidr_url, {}, 5000);
-		const raw = res.ok ? await withTimeout(res.text(), 5000, 'CIDR response timed out') : '';
+		const raw = await 获取CIDR缓存内容(cidr_url);
 		cidrList = (await 整理成数组(raw)).filter(是有效CIDR);
 	} catch { cidrList = [] }
 	if (!cidrList.length) cidrList = ['104.16.0.0/13'];
@@ -6141,14 +6258,27 @@ async function 生成随机IP(request, count = 16, 指定端口 = -1) {
 		const mask = (0xFFFFFFFF << hostBits) >>> 0, randomIP = (((ipInt & mask) >>> 0) + randomOffset) >>> 0;
 		return [(randomIP >>> 24) & 0xFF, (randomIP >>> 16) & 0xFF, (randomIP >>> 8) & 0xFF, randomIP & 0xFF].join('.');
 	};
-	const randomIPs = Array.from({ length: count }, (_, index) => {
+	const randomIPs = [], 已选地址 = new Set(), 最大尝试次数 = Math.max(count * 8, 16);
+	for (let attempt = 0; randomIPs.length < count && attempt < 最大尝试次数; attempt++) {
 		const ip = generateRandomIPFromCIDR(cidrList[Math.floor(Math.random() * cidrList.length)]);
 		const 目标端口 = 指定端口 === -1
 			? cfport[Math.floor(Math.random() * cfport.length)]
 			: 指定端口;
-		return `${ip}:${目标端口}#${cfname}${index + 1}`;
-	});
+		const 地址端口 = `${ip}:${目标端口}`;
+		if (已选地址.has(地址端口)) continue;
+		已选地址.add(地址端口);
+		randomIPs.push(`${地址端口}#${cfname}${randomIPs.length + 1}`);
+	}
 	return [randomIPs, randomIPs.join('\n')];
+}
+
+async function 获取本地优选列表(env, request, config_JSON) {
+	const 本地IP库 = config_JSON.优选订阅生成.本地IP库;
+	if (本地IP库.随机IP) return (await 生成随机IP(request, 本地IP库.随机数量, 本地IP库.指定端口))[0];
+	const 自定义优选内容 = await 读取KV短缓存(env.KV, 'ADD.txt');
+	return 自定义优选内容
+		? await 整理成数组(自定义优选内容)
+		: (await 生成随机IP(request, 本地IP库.随机数量, 本地IP库.指定端口))[0];
 }
 
 async function 整理成数组(内容) {
@@ -6183,7 +6313,7 @@ async function 获取优选订阅生成器数据(优选订阅生成器HOST, uid 
 			return [优选IP, 其他节点LINK];
 		}
 
-		const 优选订阅生成器返回订阅内容 = atob(await withTimeout(response.text(), 外部请求默认超时毫秒, 'best subscription response timed out'));
+		const 优选订阅生成器返回订阅内容 = atob(await 读取限制响应文本(response, 外部订阅响应最大字节, 外部请求默认超时毫秒, 'best subscription response timed out'));
 		const 订阅行列表 = 优选订阅生成器返回订阅内容.includes('\r\n')
 			? 优选订阅生成器返回订阅内容.split('\r\n')
 			: 优选订阅生成器返回订阅内容.split('\n');
@@ -6212,10 +6342,10 @@ async function 获取优选订阅生成器数据(优选订阅生成器HOST, uid 
 
 async function 请求优选API(urls, 默认端口 = '443', uid = "000000", 超时时间 = 3000) {
 	if (!urls?.length) return [[], [], [], []];
-	urls = urls.slice(0, 64);
+	urls = [...new Set(urls)].slice(0, 64);
 	const results = new Set(), 反代IP池 = new Set();
 	let 订阅链接响应的明文LINK内容 = '', 需要订阅转换订阅URLs = [];
-	await Promise.allSettled(urls.map(async (url) => {
+	const requestOne = async (url) => {
 		// 检查URL是否包含备注名
 		const hashIndex = url.indexOf('#');
 		const urlWithoutHash = hashIndex > -1 ? url.substring(0, hashIndex) : url;
@@ -6259,7 +6389,7 @@ async function 请求优选API(urls, 默认端口 = '443', uid = "000000", 超�
 			const response = await 带超时请求(urlWithoutHash, { headers: { 'User-Agent': 汇聚订阅_UA + ' Uid/0x' + uid + ' Version/' + EDT_版本号 } }, 超时时间);
 			let text = '';
 			try {
-				const buffer = await withTimeout(response.arrayBuffer(), 超时时间, '优选 API response timed out');
+				const buffer = await 读取限制响应字节(response, 外部订阅响应最大字节, 超时时间, '优选 API response timed out');
 				const contentType = (response.headers.get('content-type') || '').toLowerCase();
 				const charset = contentType.match(/charset=([^\s;]+)/i)?.[1]?.toLowerCase() || '';
 
@@ -6289,9 +6419,9 @@ async function 请求优选API(urls, 默认端口 = '443', uid = "000000", 超�
 					}
 				}
 
-				// 如果所有编码都失败或无效，尝试 response.text()
+				// 如果所有编码都失败或无效，使用 UTF-8 兜底
 				if (!decodeSuccess) {
-					text = await response.text();
+					text = new TextDecoder().decode(buffer);
 				}
 
 				// 如果返回的是空或无效数据，返回
@@ -6406,6 +6536,14 @@ async function 请求优选API(urls, 默认端口 = '443', uid = "000000", 超�
 				}
 			}
 		} catch (e) { }
+	};
+	// 限制同时保留的响应体数量，避免大量优选源同时解码。
+	let next = 0;
+	await Promise.all(Array.from({ length: Math.min(4, urls.length) }, async () => {
+		while (next < urls.length) {
+			const url = urls[next++];
+			try { await requestOne(url); } catch (err) { log('[优选源] 读取失败', err.message); }
+		}
 	}));
 	// 将LINK内容转换为数组并去重
 	const LINK数组 = 订阅链接响应的明文LINK内容.trim() ? [...new Set(订阅链接响应的明文LINK内容.split(/\r?\n/).filter(line => line.trim() !== ''))] : [];
@@ -6601,7 +6739,7 @@ async function getCloudflareUsage(Email, GlobalAPIKey, AccountID, APIToken) {
 				headers: { ...cfg, "X-AUTH-EMAIL": Email, "X-AUTH-KEY": GlobalAPIKey }
 			}, 5000);
 			if (!r.ok) throw new Error(`账户获取失败: ${r.status}`);
-			const d = await withTimeout(r.json(), 5000, '账户响应超时');
+			const d = JSON.parse(await 读取限制响应文本(r, CF用量响应最大字节, 5000, '账户响应超时'));
 			if (!d?.result?.length) throw new Error("未找到账户");
 			const idx = d.result.findIndex(a => a.name?.toLowerCase().startsWith(Email.toLowerCase()));
 			AccountID = d.result[idx >= 0 ? idx : 0]?.id;
@@ -6626,7 +6764,7 @@ async function getCloudflareUsage(Email, GlobalAPIKey, AccountID, APIToken) {
 		}, 5000);
 
 		if (!res.ok) throw new Error(`查询失败: ${res.status}`);
-		const result = await withTimeout(res.json(), 5000, '用量响应超时');
+		const result = JSON.parse(await 读取限制响应文本(res, CF用量响应最大字节, 5000, '用量响应超时'));
 		if (result.errors?.length) throw new Error(result.errors[0].message);
 
 		const acc = result?.data?.viewer?.accounts?.[0];
