@@ -130,6 +130,7 @@
 | **PRELOAD_RACE_DIAL** | ❌ | `1`或`true` | 默认**关闭**作为**预加载竞速拨号**的功能，设置`1`或`true`则**开启**该功能 |
 | **TCP_CONCURRENT_DIAL**   | ❌ | `2` | **TCP 并发拨号数**，默认值为`2`；设置后不再根据中国移动网络自动降为单路 |
 | **PROXY_CONCURRENT_DIAL** | ❌ | `1` | **反代并发拨号数**，默认值为`1`；数值越高连接速度越快，但 IP 切换也越频繁 |
+| **NATIVE_CLASH** | ❌ | `0` | 设置为`1`或`true`后，Clash/Mihomo 请求默认走原生 YAML 生成；也可仅在订阅地址追加 `native=1` |
 
 ---
 
@@ -176,6 +177,25 @@
 | **iOS** | Surge、Shadowrocket、Stash、[Hiddify](https://github.com/hiddify/hiddify-app/releases)、Loon、Egern、[Clashmi](https://clashmi.app/download)、[Karing](https://karing.app/)、Quantumult X |
 | **macOS** | [FlClash](https://github.com/chen08209/FlClash/releases)、[mihomo-party](https://github.com/mihomo-party-org/clash-party/releases)、[Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases)、Surge、[Clashmi](https://clashmi.app/download)、[Karing](https://karing.app/)、[FlyClash](https://github.com/GtxFury/FlyClash/releases) |
 | **鸿蒙** | [ClashBox](https://github.com/xiaobaigroup/ClashBox/releases) |
+
+### 传输协议建议
+
+本项目运行在 Cloudflare Pages/Workers 的 HTTP 运行时，推荐按下面顺序选择：
+
+- **VLESS + TLS + XHTTP（stream-one，HTTP/2）**：Mihomo/Clash Meta 与较新的 Shadowrocket 优先选择，适合长连接和高延迟网络。
+- **VLESS + TLS + WebSocket**：兼容性最强，适合作为所有客户端的回退节点。
+- **VLESS + TLS + gRPC**：适合已经确认客户端和链路支持 HTTP/2 的场景。
+- **Reality、Hysteria2、TUIC、AnyTLS、QUIC 原生监听**：不要在 Pages Worker 中伪造。它们需要原生 TCP/UDP/QUIC 或 Reality 私钥监听，应该部署在 VPS、原生 mihomo 或 sing-box 上。
+
+Mihomo/Clash 客户端可以直接请求原生 YAML，减少第三方转换服务的延迟和故障：
+
+```text
+/sub?token=你的订阅Token&clash&native=1
+```
+
+原生通道使用本地优选地址库（`local=true`）；如果使用第三方优选订阅生成器，请继续使用原有 `/sub?clash` 流程。
+原有 `/sub?clash` 订阅转换流程保持不变。
+
 ---
 
 ## ⭐ 项目热度
