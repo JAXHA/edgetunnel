@@ -1,3 +1,9 @@
+## [2.1.20261228110400] - 2026-12-28 11:04:00
+
+- 基于 ea8a66e。修复 [#1962](https://github.com/cmliu/edgetunnel/issues/1962) 的 IPv6 地址与端口拼接，覆盖 TCP 拨号、HTTP 和 HTTPS CONNECT。域名、IPv4 和已有方括号的 IPv6 保持原样。
+- 处理 [#1966](https://github.com/cmliu/edgetunnel/issues/1966)。TLS 读超时取消挂起读取并释放资源，握手和 CONNECT 保留 30 秒读超时，HTTPS CONNECT 成功后的数据读取放宽到 120 秒。SSTP 仅在数据帧边界允许正常 EOF，半帧和握手中断仍报错。提前观察 socket.closed 拒绝，同时保留流错误。
+- 新增严格未处理拒绝测试及本地 IPv6 回环测试。安装测试依赖 yaml@2.9.1 和 miniflare@5.20261217.1 后，运行 `node --unhandled-rejections=strict --test tests/worker.test.mjs` 和 `node tests/ipv6-loopback.cjs`。
+
 ## [2.1.20261227222817] - 2026-12-27 22:28:17
 
 ### Debug

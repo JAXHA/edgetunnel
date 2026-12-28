@@ -1,4 +1,4 @@
-﻿const Version = '2026-12-27 22:28:17';
+﻿const Version = '2026-12-28 11:04:00';
 import { connect as cloudflareConnect } from 'cloudflare:sockets';
 let 缓存SOCKS5白名单 = null, 调试日志打印 = false;
 let SOCKS5白名单 = ['*tapecontent.net', '*cloudatacdn.com', '*loadshare.org', '*cdn-centaurus.com', 'scholar.google.com'];
@@ -699,6 +699,8 @@ async function 处理埃克斯HTTP请求(request, yourUUID, 反代上下文 = {}
 		return new Response('bad gateway', { status: 502 });
 	}
 
+	// XHTTP 不经过 connectStreams；保留原始 closed 的拒绝状态供调用方检查。
+	观察连接关闭(socket);
 	const 上行Promise = (async () => {
 		if (反代上下文.拨号配置?.直通上行) {
 			return request.body.pipeTo(socket.writable, { signal: abortController.signal });
@@ -836,7 +838,7 @@ function 失效TCP连接世代(remoteConnWrapper) {
 	remoteConnWrapper.socket = null;
 	remoteConnWrapper.downlinkController = null;
 	remoteConnWrapper.downlinkDrain = Promise.resolve();
-	try { socket?.close?.() } catch (e) { }
+	关闭底层连接(socket);
 }
 
 function 开始TCP连接世代(remoteConnWrapper) {
@@ -3268,7 +3270,8 @@ async function httpConnect(targetHost, targetPort, initialData, HTTPS代理 = fa
 		if (HTTPS代理) await socket.opened;
 
 		const auth = username && password ? `Proxy-Authorization: Basic ${btoa(`${username}:${password}`)}\r\n` : '';
-		const request = `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n${auth}User-Agent: Mozilla/5.0\r\nConnection: keep-alive\r\n\r\n`;
+		const authority = `${带端口的主机名(targetHost)}:${targetPort}`;
+		const request = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}User-Agent: Mozilla/5.0\r\nConnection: keep-alive\r\n\r\n`;
 		await writer.write(encoder.encode(request));
 		writer.releaseLock();
 
@@ -3329,7 +3332,7 @@ async function httpsConnect(targetHost, targetPort, initialData, TCP连接, pars
 			log(`[HTTPS代理] TLS版本: ${socket.isTls13 ? '1.3' : '1.2'} | Cipher: 0x${socket.cipherSuite.toString(16)}${socket.cipherConfig?.chacha ? ' (ChaCha20)' : ' (AES-GCM)'}`);
 			return socket;
 		} catch (error) {
-			try { proxySocket.close() } catch (e) { }
+			关闭底层连接(proxySocket);
 			throw error;
 		}
 	};
@@ -3343,7 +3346,8 @@ async function httpsConnect(targetHost, targetPort, initialData, TCP连接, pars
 		}
 
 		const auth = username && password ? `Proxy-Authorization: Basic ${btoa(`${username}:${password}`)}\r\n` : '';
-		const request = `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n${auth}User-Agent: Mozilla/5.0\r\nConnection: keep-alive\r\n\r\n`;
+		const authority = `${带端口的主机名(targetHost)}:${targetPort}`;
+		const request = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}User-Agent: Mozilla/5.0\r\nConnection: keep-alive\r\n\r\n`;
 		await tlsSocket.write(encoder.encode(request));
 
 		let responseBuffer = new Uint8Array(0), headerEndIndex = -1, bytesRead = 0;
@@ -3361,6 +3365,8 @@ async function httpsConnect(targetHost, targetPort, initialData, TCP连接, pars
 		const statusCode = statusMatch ? parseInt(statusMatch[1], 10) : NaN;
 		if (!Number.isFinite(statusCode) || statusCode < 200 || statusCode >= 300) throw new Error(`Connection failed: HTTP ${statusCode}`);
 
+		// 仅在 CONNECT 成功后放宽数据流的空闲读取期限，握手仍为 30 秒。
+		tlsSocket.timeout = 120000;
 		if (有效数据长度(initialData) > 0) await tlsSocket.write(数据转Uint8Array(initialData));
 		const bufferedData = bytesRead > headerEndIndex ? responseBuffer.subarray(headerEndIndex, bytesRead) : null;
 		let closedSettled = false, resolveClosed, rejectClosed;
@@ -3374,6 +3380,7 @@ async function httpsConnect(targetHost, targetPort, initialData, TCP连接, pars
 			resolveClosed = resolve;
 			rejectClosed = reject;
 		});
+		closed.catch(() => {});
 		const close = () => {
 			try { tlsSocket.close() } catch (e) { }
 			settleClosed(resolveClosed);
@@ -3415,11 +3422,31 @@ async function httpsConnect(targetHost, targetPort, initialData, TCP连接, pars
 	}
 }
 
+function 观察连接关闭(socket) {
+	try { socket?.closed?.catch?.(() => {}); } catch {}
+}
+
+function 关闭底层连接(socket) {
+	try { socket?.close?.()?.catch?.(() => {}); } catch {}
+}
+
+function 带端口的主机名(host) {
+	return typeof host === 'string' && host.includes(':') && !host.startsWith('[') && isIPHostname(host)
+		? '[' + host + ']' : host;
+}
+
 function 创建请求TCP连接器(request) {
-	const 请求对象 = /** @type {any} */ (request);
-	const fetcher = 请求对象?.fetcher;
-	if (!fetcher || typeof fetcher.connect !== 'function') return cloudflareConnect;
-	return (options, init) => init === undefined ? fetcher.connect(options) : fetcher.connect(options, init);
+	const fetcher = request?.fetcher;
+	const connect = typeof fetcher?.connect === 'function' ? fetcher.connect.bind(fetcher) : cloudflareConnect;
+	return (options, init) => {
+		// workerd 拼接 hostname:port。只在拨号边界为裸 IPv6 添加一对括号。
+		const hostname = 带端口的主机名(options?.hostname);
+		if (hostname !== options?.hostname) options = { ...options, hostname };
+		const socket = init === undefined ? connect(options) : connect(options, init);
+		// 在等待 opened 前观察 closed，覆盖竞速失败和握手阶段的关闭。
+		观察连接关闭(socket);
+		return socket;
+	};
 }
 ////////////////////////////////////////////TLSClient by: @Alexandre_Kojeve////////////////////////////////////////////////
 const TLS_VERSION_10 = 769, TLS_VERSION_12 = 771, TLS_VERSION_13 = 772;
@@ -3780,7 +3807,30 @@ class TlsClient {
 	recordHandshake(chunk) { this.handshakeChunks.push(chunk) }
 	transcript() { return 1 === this.handshakeChunks.length ? this.handshakeChunks[0] : concatBytes(...this.handshakeChunks) }
 	getCipherConfig(cipherSuite) { return CIPHER_SUITES_BY_ID.get(cipherSuite) || null }
-	async readChunk(reader) { return this.timeout ? Promise.race([reader.read(), new Promise(((resolve, reject) => setTimeout((() => reject(new Error("TLS read timeout"))), this.timeout)))]) : reader.read() }
+	async readChunk(reader) {
+		if (!this.timeout) return reader.read();
+		let timer, expired = false;
+		try {
+			return await Promise.race([
+				reader.read(),
+				new Promise((_, reject) => {
+					timer = setTimeout(() => {
+						expired = true;
+						reject(new Error('TLS read timeout'));
+					}, this.timeout);
+				})
+			]);
+		} catch (error) {
+			if (expired) {
+				// 先终止挂起的 read；底层清理本身不能拖延或覆盖超时。
+				try { reader.cancel(error)?.catch?.(() => {}); } catch {}
+				this.close();
+			}
+			throw error;
+		} finally {
+			clearTimeout(timer);
+		}
+	}
 	async readRecordsUntil(reader, predicate, closedError) {
 		for (; ;) {
 			let record;
@@ -3823,7 +3873,8 @@ class TlsClient {
 			}
 			serverHello.isTls13 ? await this.handshakeTls13(reader, writer, serverHello) : await this.handshakeTls12(reader, writer), this.handshakeComplete = !0
 		} finally {
-			reader.releaseLock(), writer.releaseLock()
+			try { reader.releaseLock() } catch {}
+			try { writer.releaseLock() } catch {}
 		}
 	}
 	async receiveServerHello(reader) {
@@ -4099,11 +4150,11 @@ class TlsClient {
 				if (done) return null;
 				this.recordParser.feed(value)
 			} finally {
-				reader.releaseLock()
+				try { reader.releaseLock() } catch {}
 			}
 		}
 	}
-	close() { this.socket.close() }
+	close() { 关闭底层连接(this.socket); }
 }
 
 function stripIPv6Brackets(hostname = '') {
@@ -4504,36 +4555,18 @@ function internetChecksum(bytes, offset, length) {
 	return (~sum) & 0xffff;
 }
 
-async function sstpConnect(proxy, targetHost, targetPort, TCP连接) {
-	proxy = { ...proxy, username: proxy.username ?? null, password: proxy.password ?? null };
-	let bufferedBytes = SSTP_EMPTY_BYTES, pppIdentifier = 1, socket = null, reader = null, writer = null;
-	let closedSettled = false, resolveClosed, rejectClosed;
-	const closed = new Promise((resolve, reject) => {
-		resolveClosed = resolve;
-		rejectClosed = reject;
-	});
-	const settleClosed = (settle, value) => {
-		if (closedSettled) return;
-		closedSettled = true;
-		settle(value);
-	};
-	const close = () => {
-		try { reader?.cancel?.().catch?.(() => { }) } catch (e) { }
-		try { reader?.releaseLock?.() } catch (e) { }
-		try { writer?.close?.().catch?.(() => { }) } catch (e) { }
-		try { writer?.releaseLock?.() } catch (e) { }
-		try { socket?.close?.() } catch (e) { }
-		settleClosed(resolveClosed);
-	};
-
-	const readSocketChunk = async () => {
+function 创建SSTP读取器(reader) {
+	let bufferedBytes = SSTP_EMPTY_BYTES;
+	const readSocketChunk = async (allowEOF = false) => {
 		const { value, done } = await reader.read();
-		if (done || !value) throw new Error('SSTP socket closed');
+		if (done && allowEOF) return null;
+		if (done || !value) throw new Error('SSTP socket closed during handshake or partial packet');
 		return 数据转Uint8Array(value);
 	};
-	const readBytes = async length => {
+	const readBytes = async (length, allowEOF = false) => {
 		while (bufferedBytes.byteLength < length) {
-			const chunk = await readSocketChunk();
+			const chunk = await readSocketChunk(allowEOF && bufferedBytes.byteLength === 0);
+			if (chunk === null) return null;
 			bufferedBytes = bufferedBytes.byteLength ? 拼接字节数据(bufferedBytes, chunk) : chunk;
 		}
 		const result = bufferedBytes.subarray(0, length);
@@ -4552,8 +4585,9 @@ async function sstpConnect(proxy, targetHost, targetPort, TCP连接) {
 			bufferedBytes = bufferedBytes.byteLength ? 拼接字节数据(bufferedBytes, chunk) : chunk;
 		}
 	};
-	const readPacket = async (timeoutMs = CONNECT_TIMEOUT_MS) => {
-		const header = await withTimeout(readBytes(4), timeoutMs, 'SSTP read timeout');
+	const readPacket = async (timeoutMs = CONNECT_TIMEOUT_MS, allowEOF = false) => {
+		const header = await withTimeout(readBytes(4, allowEOF), timeoutMs, 'SSTP read timeout');
+		if (header === null) return null;
 		const length = readSstpUint16(header, 2) & 0x0fff;
 		if (length < 4) throw new Error('Invalid SSTP packet length');
 		return {
@@ -4561,6 +4595,35 @@ async function sstpConnect(proxy, targetHost, targetPort, TCP连接) {
 			body: length > 4 ? await withTimeout(readBytes(length - 4), timeoutMs, 'SSTP packet body read timeout') : SSTP_EMPTY_BYTES
 		};
 	};
+	return { readHttpLine, readPacket, get bufferedLength() { return bufferedBytes.byteLength; } };
+}
+
+async function sstpConnect(proxy, targetHost, targetPort, TCP连接) {
+	proxy = { ...proxy, username: proxy.username ?? null, password: proxy.password ?? null };
+	let pppIdentifier = 1, socket = null, reader = null, writer = null;
+	let closedSettled = false, resolveClosed, rejectClosed;
+	const closed = new Promise((resolve, reject) => {
+		resolveClosed = resolve;
+		rejectClosed = reject;
+	});
+	closed.catch(() => {});
+	const settleClosed = (settle, value) => {
+		if (closedSettled) return;
+		closedSettled = true;
+		settle(value);
+	};
+	let released = false;
+	const close = () => {
+		if (released) return;
+		released = true;
+		try { reader?.cancel?.().catch?.(() => { }) } catch (e) { }
+		try { reader?.releaseLock?.() } catch (e) { }
+		try { writer?.close?.().catch?.(() => { }) } catch (e) { }
+		try { writer?.releaseLock?.() } catch (e) { }
+		关闭底层连接(socket);
+		settleClosed(resolveClosed);
+	};
+
 	const buildSstpDataPacket = pppFrame => {
 		const packetLength = 6 + pppFrame.byteLength;
 		const packet = new Uint8Array(packetLength);
@@ -4611,6 +4674,8 @@ async function sstpConnect(proxy, targetHost, targetPort, TCP连接) {
 		await withTimeout(socket.opened, CONNECT_TIMEOUT_MS, 'SSTP server connection timed out');
 		reader = socket.readable.getReader();
 		writer = socket.writable.getWriter();
+		const input = 创建SSTP读取器(reader);
+		const { readHttpLine, readPacket } = input;
 
 		const displayHost = serverHost.includes(':') ? `[${serverHost}]` : serverHost;
 		const httpRequest = textEncoder.encode(
@@ -4832,17 +4897,26 @@ async function sstpConnect(proxy, targetHost, targetPort, TCP连接) {
 		(async () => {
 			try {
 				let pendingChunks = [], pendingLength = 0;
-				const flush = () => {
+				const flush = (ack = true) => {
 					if (!pendingLength) return;
 					if (!streamController) throw new Error('SSTP readable stream is not ready');
 					streamController.enqueue(pendingChunks.length === 1 ? pendingChunks[0] : 拼接字节数据(...pendingChunks));
 					pendingChunks = [];
 					pendingLength = 0;
-					writer.write(buildTcpFrame(0x10)).catch(() => { });
+					if (ack) writer.write(buildTcpFrame(0x10)).catch(() => { });
 				};
 
 				for (; ;) {
-					const packet = await readPacket(60000);
+					const packet = await readPacket(60000, true);
+					if (packet === null) {
+						// 正常 EOF 仅允许出现在两个完整数据包之间。
+						if (!released) {
+							flush(false);
+							streamController.close();
+							close();
+						}
+						return;
+					}
 					if (packet.isControl) continue;
 					const ppp = parsePPPFrame(packet.body);
 					if (!ppp || ppp.protocol !== 0x0021) continue;
@@ -4870,7 +4944,7 @@ async function sstpConnect(proxy, targetHost, targetPort, TCP连接) {
 						return;
 					}
 
-					if (bufferedBytes.byteLength < 4 || pendingLength >= 32768) flush();
+					if (input.bufferedLength < 4 || pendingLength >= 32768) flush();
 				}
 			} catch (error) {
 				const controller = streamController;
@@ -4878,7 +4952,7 @@ async function sstpConnect(proxy, targetHost, targetPort, TCP连接) {
 					try { controller.error(error) } catch (e) { }
 				}
 				settleClosed(rejectClosed, error);
-				try { socket?.close?.() } catch (e) { }
+				close();
 			}
 		})();
 

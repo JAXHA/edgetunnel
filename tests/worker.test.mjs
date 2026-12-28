@@ -8,11 +8,72 @@ const src = readFileSync(new URL('../_worker.js', import.meta.url), 'utf8')
 	.replace("import { connect as cloudflareConnect } from 'cloudflare:sockets';", '');
 const id = '01234567-89ab-4cde-8012-3456789abcde';
 const load = new Function('fetch', 'crypto', src.replace('export default {', 'const worker = {') +
-	'\nreturn {worker, MD5MD5, 创建长度帧解析器, forwardataudp, 转发木马UDP数据, DNS长度帧, 读取KV短缓存, 失效KV短缓存, 读取限制响应字节, isSpeedTestSite, forwardataTCP, 请求优选API, 获取传输协议配置};');
+	'\nreturn {worker, MD5MD5, 创建长度帧解析器, forwardataudp, 转发木马UDP数据, DNS长度帧, 读取KV短缓存, 失效KV短缓存, 读取限制响应字节, isSpeedTestSite, forwardataTCP, 请求优选API, 获取传输协议配置, TlsClient, 创建SSTP读取器, 创建请求TCP连接器, httpConnect};');
 const runtime = (fetch = async () => {throw Error('offline')}) => load(fetch, {
 	subtle: {digest: async (alg, data) => Uint8Array.from(createHash(alg).update(data).digest()).buffer}
 });
 const w = runtime();
+test('HTTP CONNECT authority and Host use a single IPv6 bracket pair',async()=>{
+	for(const host of ['2001:db8::1','[2001:db8::1]']){
+		let sent='';
+		const socket={
+			readable:new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('HTTP/1.1 200 OK\r\n\r\n'));c.close()}}),
+			writable:new WritableStream({write(b){sent+=new TextDecoder().decode(b)}})
+		};
+		await w.httpConnect(host,443,null,false,()=>socket,{hostname:'example.test',port:80});
+		assert.ok(sent.startsWith('CONNECT [2001:db8::1]:443 HTTP/1.1\r\nHost: [2001:db8::1]:443\r\n'));
+	}
+});
+test('IPv6 normalization only affects the socket address, never parameters or hostnames',()=>{
+	const calls=[];
+	const dial=w.创建请求TCP连接器({fetcher:{connect(...args){calls.push(args);return {}}}});
+	const init={secureTransport:'on'};
+	for(const [hostname,expected] of [
+		['2001:db8:0:3:0:0:0:1','[2001:db8:0:3:0:0:0:1]'],
+		['2001:db8::','[2001:db8::]'],['[::1]','[::1]'],['example.test','example.test'],['192.0.2.1','192.0.2.1']
+	]){
+		dial(Object.freeze({hostname,port:443}),init);
+		assert.deepEqual(calls.pop(),[{hostname:expected,port:443},init]);
+	}
+});
+test('TLS timeout cancels pending read before unlock, preserving the original failure',{timeout:1000},async()=>{
+	const actions=[];
+	const reader={
+		read(){return new Promise(()=>{})},
+		cancel(){actions.push('cancel');return Promise.reject(Error('cancel failed'))},
+		releaseLock(){actions.push('release');throw Error('lock still pending')}
+	};
+	const tls=Object.assign(Object.create(w.TlsClient.prototype),{
+		timeout:10,recordParser:{next:()=>null},
+		socket:{readable:{getReader:()=>reader},close(){actions.push('close');return Promise.reject(Error('closed'))}}
+	});
+	await assert.rejects(tls.read(),/TLS read timeout/);
+	assert.deepEqual(actions,['cancel','close','release']);
+});
+test('successful TLS reads disarm timers and genuine read errors are preserved',async()=>{
+	const tls=Object.assign(Object.create(w.TlsClient.prototype),{timeout:10});
+	let cancelled=false;
+	const reader={read:async()=>({done:true}),cancel(){cancelled=true}};
+	assert.deepEqual(await tls.readChunk(reader),{done:true});
+	await assert.rejects(tls.readChunk({read:async()=>{throw Error('read reset')}}),/read reset/);
+	await new Promise(resolve=>setTimeout(resolve,25));
+	assert.equal(cancelled,false);
+});
+test('SSTP data EOF requires a complete frame; handshake and truncated EOF reject',async()=>{
+	const input=(...pieces)=>w.创建SSTP读取器(new ReadableStream({start(c){
+		for(const p of pieces)c.enqueue(Uint8Array.from(p));
+		c.close();
+	}}).getReader());
+	const stream=input([16,0],[0,6,1],[2,16,0,0,4]);
+	assert.deepEqual((await stream.readPacket(100,true)).body,Uint8Array.of(1,2));
+	assert.equal((await stream.readPacket(100,true)).body.length,0);
+	assert.equal(await stream.readPacket(100,true),null);
+	await assert.rejects(input().readPacket(100),/SSTP socket closed/);
+	for(const partial of [[16],[16,0,0],[16,0,0,5],[16,0,0,6,1]]){
+		await assert.rejects(input(partial).readPacket(100,true),/SSTP socket closed/);
+	}
+	await assert.rejects(input([16,0,0,3]).readPacket(100,true),/Invalid SSTP packet length/);
+});
 const query = Uint8Array.from([0, 17, 1,0,0,1,0,0,0,0,0,0,1,97,0,0,1,0,1]);
 const answer = query.slice();
 answer[2] = 129;
@@ -177,6 +238,25 @@ function post(chunks,grpc=false) {
 	return req;
 }
 const env={UUID:id,TCP_CONCURRENT_DIAL:'1'};
+test('XHTTP: IPv6 literal, early closed rejection, intact application bytes', {timeout:1500}, async()=>{
+	const header=concat(vless(1,443).slice(0,-5),[3,32,1,13,184,0,0,0,0,0,0,0,0,0,0,0,1]);
+	const req=post([header.slice(0,24),concat(header.slice(24),query)]);
+	const calls=[],writes=[];
+	req.fetcher={connect(opts){
+		calls.push(opts);
+		let out;
+		return {opened:Promise.resolve(),closed:Promise.reject(Error('early close signal')),
+			readable:new ReadableStream({start(c){out=c}}),
+			writable:new WritableStream({write(data){writes.push(data.slice())},close(){out.enqueue(answer);out.close()}}),
+			close(){return Promise.reject(Error('already closed'))}};
+	}};
+	const response=await w.worker.fetch(req,env,{});
+	assert.equal(response.status,200);
+	assert.deepEqual(new Uint8Array(await response.arrayBuffer()),concat([0,0],answer));
+	assert.deepEqual(calls,[{hostname:'[2001:db8:0:0:0:0:0:1]',port:443}]);
+	assert.deepEqual(concat(...writes),query);
+	await new Promise(resolve=>setImmediate(resolve));
+});
 test('XHTTP TCP via HTTP entrypoint: split header, first data once, both uplink modes', {timeout:3000},async()=>{
 	for(const mode of ['0','1']){
 		const writes=[];
