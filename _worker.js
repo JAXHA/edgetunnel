@@ -22,8 +22,92 @@ const 特征码字典 = [
 ];
 const 汇聚订阅_UA = 'v2rayN/edge' + 'tunnel (https://github.com/' + 特征码字典[1] + '/edge' + 'tunnel)';
 ///////////////////////////////////////////////////////主程序入口///////////////////////////////////////////////
+const 管理写入限额 = Object.freeze({
+	'admin/config.json': 1024 * 1024,
+	'admin/cf.json': 64 * 1024,
+	'admin/tg.json': 64 * 1024,
+	'admin/add.txt': 2 * 1024 * 1024
+});
+
+function 关闭缓存响应(status, headers = {}) {
+	return new Response(status === 302 ? '重定向中...' : null, {status, headers: {...headers, 'Cache-Control':'no-store'}});
+}
+
+async function 读取管理请求体(request, path) {
+	try {
+		const text = await 读取限制响应文本(request, 管理写入限额[path], 5000, 'admin timeout');
+		if (path === 'admin/add.txt') return text;
+		const data = JSON.parse(text);
+		if (!data || typeof data !== 'object' || Array.isArray(data)) return 关闭缓存响应(400);
+		return data;
+	} catch (err) {
+		return 关闭缓存响应(err.message === 'response body too large' ? 413 : err.message === 'admin timeout' ? 408 : 400);
+	}
+}
+
+// 在任何配置读取、外部请求和写入之前完成管理入口检查。
+async function 处理管理入口(request, url, path, UA, 加密秘钥, 管理员密码) {
+	const origin = request.headers.get('Origin');
+	const site = request.headers.get('Sec-Fetch-Site');
+	if (request.headers.has('Upgrade') || (origin && origin !== url.origin) ||
+		(site && site !== 'same-origin' && site !== 'none')) return 关闭缓存响应(403);
+	if (!['GET','HEAD','POST'].includes(request.method)) return 关闭缓存响应(405);
+	const cookie = (request.headers.get('Cookie') || '').split(';').map(v => v.trim()).find(v => v.startsWith('auth='))?.slice(5);
+	const 已登录 = cookie && cookie === await MD5MD5(UA + 加密秘钥 + 管理员密码);
+	if (path === 'login') {
+		if (已登录) return 关闭缓存响应(302, {Location:'/admin'});
+		if (request.method === 'POST') {
+			let formData;
+			try {
+				formData = await 读取限制响应文本(request, 16 * 1024, 5000, 'login timeout');
+			} catch (error) {
+				const status = error.message === 'response body too large' ? 413 : error.message === 'login timeout' ? 408 : 400;
+				return new Response(null, {status});
+			}
+			const params = new URLSearchParams(formData);
+			const 输入密码 = params.get('password');
+			if (输入密码 === (typeof 管理员密码 === 'string' ? 管理员密码.replace(/[\r\n]/g, '') : 管理员密码)) {
+				// 密码正确，设置cookie并返回成功标记
+				const 响应 = new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
+				响应.headers.set('Cache-Control', 'no-store');
+			响应.headers.set('Set-Cookie', `auth=${await MD5MD5(UA + 加密秘钥 + 管理员密码)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax`);
+				return 响应;
+			}
+		}
+		return fetch(Pages静态页面 + '/login');
+	}
+	if (!已登录) return 关闭缓存响应(302, {Location:'/login'});
+	if (path === 'locations') return fetch(new Request('https://speed.cloudflare.com/locations', { headers: { 'Referer': 'https://speed.cloudflare.com/' } }));
+	if (request.method === 'POST' && Object.hasOwn(管理写入限额, path)) return 读取管理请求体(request, path);
+	return null;
+}
+
+async function 创建反代上下文(request, env, url, userID) {
+	const 当前预加载竞速拨号 = ['1', 'true'].includes(env.PRELOAD_RACE_DIAL);
+	const 当前反代并发拨号数 = Math.min(反代并发拨号上限, Math.max(1, Number(env.PROXY_CONCURRENT_DIAL) || 反代并发拨号默认值));
+	// 未配置时只发起一次直连，避免同一目标的重复握手。
+	const 当前TCP并发拨号数 = Math.min(TCP并发拨号上限, Math.max(1, Number(env.TCP_CONCURRENT_DIAL) || TCP并发拨号默认值));
+	const 当前拨号配置 = { TCP并发拨号数: 当前TCP并发拨号数, 反代并发拨号数: 当前反代并发拨号数, 预加载竞速拨号: 当前预加载竞速拨号 };
+	当前拨号配置.错峰毫秒 = Math.min(500, Math.max(0, Math.floor(Number(env.TCP_RACE_DELAY_MS) || 0)));
+	当前拨号配置.直通上行 = ['1', 'true'].includes(env.XHTTP_DIRECT_PIPE);
+	let 默认反代IP = (`${request.cf?.colo || 'global'}.${特征码字典[0]}.${特征码字典[1]}SsSs.nEt`).toLowerCase(), 默认反代兜底 = true;
+	if (env.PROXYIP) {
+		const proxyIPs = await 整理成数组(env.PROXYIP);
+		默认反代IP = proxyIPs[Math.floor(Math.random() * proxyIPs.length)];
+		默认反代兜底 = false;
+	};
+	if (缓存SOCKS5白名单 === null) {
+		if (env.GO2SOCKS5) SOCKS5白名单 = [...new Set(SOCKS5白名单.concat(await 整理成数组(env.GO2SOCKS5)))];
+		缓存SOCKS5白名单 = SOCKS5白名单;
+	} else SOCKS5白名单 = 缓存SOCKS5白名单;
+	const 反代上下文 = await 反代参数获取(url, userID, 默认反代IP, 默认反代兜底);
+	反代上下文.拨号配置 = 当前拨号配置;
+	return 反代上下文;
+}
+
 export default {
 	async fetch(request, env, ctx) {
+		if (['1','true'].includes(env.SERVICE_DISABLED)) return 关闭缓存响应(503);
 		let config_JSON;
 		let 请求URL文本 = request.url.replace(/%5[Cc]/g, '').replace(/\\/g, '');
 		const 请求URL锚点索引 = 请求URL文本.indexOf('#');
@@ -41,39 +125,21 @@ export default {
 		if (typeof 管理员密码 !== 'string' || !管理员密码.trim()) {
 			return new Response('Service not configured', { status: 503, headers: { 'Cache-Control': 'no-store' } });
 		}
+		const 访问路径 = url.pathname.slice(1).toLowerCase();
+		const 管理路径 = 访问路径 === 'admin' || 访问路径.startsWith('admin/');
+		let 管理数据;
+		if (管理路径 || 访问路径 === 'login' || 访问路径 === 'locations') {
+			if (url.protocol !== 'https:') return 关闭缓存响应(403);
+			if (!env.KV || typeof env.KV.get !== 'function') return 关闭缓存响应(503);
+			管理数据 = await 处理管理入口(request, url, 访问路径, UA, 加密秘钥, 管理员密码);
+			if (管理数据 instanceof Response) return 管理数据;
+		}
 		const envUUID = env.UUID || env.uuid;
 		const 固定UUID = envUUID && uuidRegex.test(envUUID);
 		const userIDMD5 = 固定UUID ? null : await MD5MD5(管理员密码 + 加密秘钥);
 		const userID = 固定UUID ? envUUID.toLowerCase() : [userIDMD5.slice(0, 8), userIDMD5.slice(8, 12), '4' + userIDMD5.slice(13, 16), '8' + userIDMD5.slice(17, 20), userIDMD5.slice(20)].join('-');
-		const hosts = env.HOST ? (await 整理成数组(env.HOST)).map(h => h.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0]) : [url.hostname];
-		const host = hosts[0];
-		const 访问路径 = url.pathname.slice(1).toLowerCase();
 		调试日志打印 = ['1', 'true'].includes(env.DEBUG);
-		const 当前预加载竞速拨号 = ['1', 'true'].includes(env.PRELOAD_RACE_DIAL);
-		const 当前反代并发拨号数 = Math.min(反代并发拨号上限, Math.max(1, Number(env.PROXY_CONCURRENT_DIAL) || 反代并发拨号默认值));
-		// 未配置时只发起一次直连，避免同一目标的重复握手。
-		const 当前TCP并发拨号数 = Math.min(TCP并发拨号上限, Math.max(1, Number(env.TCP_CONCURRENT_DIAL) || TCP并发拨号默认值));
-		const 当前拨号配置 = { TCP并发拨号数: 当前TCP并发拨号数, 反代并发拨号数: 当前反代并发拨号数, 预加载竞速拨号: 当前预加载竞速拨号 };
-		当前拨号配置.错峰毫秒 = Math.min(500, Math.max(0, Math.floor(Number(env.TCP_RACE_DELAY_MS) || 0)));
-		当前拨号配置.直通上行 = ['1', 'true'].includes(env.XHTTP_DIRECT_PIPE);
-		let 默认反代IP = (`${request.cf?.colo || 'global'}.${特征码字典[0]}.${特征码字典[1]}SsSs.nEt`).toLowerCase(), 默认反代兜底 = true;
-		if (env.PROXYIP) {
-			const proxyIPs = await 整理成数组(env.PROXYIP);
-			默认反代IP = proxyIPs[Math.floor(Math.random() * proxyIPs.length)];
-			默认反代兜底 = false;
-		};
-		const 创建反代上下文 = async () => {
-			const 反代上下文 = await 反代参数获取(url, userID, 默认反代IP, 默认反代兜底);
-			反代上下文.拨号配置 = 当前拨号配置;
-			return 反代上下文;
-		};
-		const 访问IP = request.headers.get('CF-Connecting-IP') || request.headers.get('True-Client-IP') || request.headers.get('X-Real-IP') || request.headers.get('X-Forwarded-For') || request.headers.get('Fly-Client-IP') || request.headers.get('X-Appengine-Remote-Addr') || request.headers.get('X-Cluster-Client-IP') || '未知IP';
 		const [本机标识头, 本机标识键] = 获取本机标识(userID);
-		if (缓存SOCKS5白名单 === null) {
-			if (env.GO2SOCKS5) SOCKS5白名单 = [...new Set(SOCKS5白名单.concat(await 整理成数组(env.GO2SOCKS5)))];
-			缓存SOCKS5白名单 = SOCKS5白名单;
-		} else SOCKS5白名单 = 缓存SOCKS5白名单;
-
 		if (访问路径 === 'api/v1/session' || 访问路径 === 'api/v1/ws' ||
 			(url.pathname === '/' && url.searchParams.has('bridge') && (request.method === 'GET' || request.method === 'HEAD'))) {
 			const SECRET = 'dd' + userID.replace(/-/g, ''), BOOT = await MD5MD5(userID + url.hostname + 加密秘钥);
@@ -83,11 +149,11 @@ export default {
 			if (!uuidRegex.test(请求UUID) || 请求UUID !== userID) return new Response(null, { status: 403 });
 			return Response.json({ Version: EDT_版本号 }, { headers: { 'Cache-Control': 'no-store' } });
 		} else if (管理员密码 && upgradeHeader === 'websocket') {// WebSocket代理
-			const 反代上下文 = await 创建反代上下文();
+			const 反代上下文 = await 创建反代上下文(request, env, url, userID);
 			log(`[WebSocket] 命中请求`);
 			return await 处理WS请求(request, userID, url, 反代上下文);
-		} else if (管理员密码 && !访问路径.startsWith('admin/') && 访问路径 !== 'login' && request.method === 'POST') {// gRPC/埃克斯HTTP代理
-			const 反代上下文 = await 创建反代上下文();
+		} else if (!管理路径 && request.method === 'POST') {// gRPC/埃克斯HTTP代理
+			const 反代上下文 = await 创建反代上下文(request, env, url, userID);
 			const 命中埃克斯HTTP特征 = !!request.headers.get(本机标识头) || !!url.searchParams.get(本机标识键);
 			if (!命中埃克斯HTTP特征 && contentType.startsWith('application/grpc')) {
 				log(`[gRPC] 命中请求`);
@@ -98,38 +164,15 @@ export default {
 		} else {
 			if (url.protocol === 'http:') return Response.redirect(url.href.replace(`http://${url.hostname}`, `https://${url.hostname}`), 301);
 			if (env.KV && typeof env.KV.get === 'function') {
+				const hosts = env.HOST ? (await 整理成数组(env.HOST)).map(h => h.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0]) : [url.hostname];
+				const host = hosts[0];
+				const 访问IP = request.headers.get('CF-Connecting-IP') || request.headers.get('True-Client-IP') || request.headers.get('X-Real-IP') || request.headers.get('X-Forwarded-For') || request.headers.get('Fly-Client-IP') || request.headers.get('X-Appengine-Remote-Addr') || request.headers.get('X-Cluster-Client-IP') || '未知IP';
 				const 区分大小写访问路径 = url.pathname.slice(1);
-				if (区分大小写访问路径 === 加密秘钥 && 加密秘钥 !== '勿动此默认密钥，有需求请自行通过添加变量KEY进行修改') {//快速订阅
+				if (!管理路径 && 区分大小写访问路径 === 加密秘钥 && 加密秘钥 !== '勿动此默认密钥，有需求请自行通过添加变量KEY进行修改') {//快速订阅
 					const params = new URLSearchParams(url.search);
 					params.set('token', await MD5MD5(host + userID));
 					return new Response('重定向中...', { status: 302, headers: { 'Location': `/sub?${params.toString()}` } });
-				} else if (访问路径 === 'login') {//处理登录页面和登录请求
-					const cookies = request.headers.get('Cookie') || '';
-					const authCookie = cookies.split(';').find(c => c.trim().startsWith('auth='))?.split('=')[1];
-					if (authCookie == await MD5MD5(UA + 加密秘钥 + 管理员密码)) return new Response('重定向中...', { status: 302, headers: { 'Location': '/admin' } });
-					if (request.method === 'POST') {
-						let formData;
-						try {
-							formData = await 读取限制响应文本(request, 16 * 1024, 5000, 'login timeout');
-						} catch (error) {
-							const status = error.message === 'response body too large' ? 413 : error.message === 'login timeout' ? 408 : 400;
-							return new Response(null, {status});
-						}
-						const params = new URLSearchParams(formData);
-						const 输入密码 = params.get('password');
-						if (输入密码 === (typeof 管理员密码 === 'string' ? 管理员密码.replace(/[\r\n]/g, '') : 管理员密码)) {
-							// 密码正确，设置cookie并返回成功标记
-							const 响应 = new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
-							响应.headers.set('Set-Cookie', `auth=${await MD5MD5(UA + 加密秘钥 + 管理员密码)}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax`);
-							return 响应;
-						}
-					}
-					return fetch(Pages静态页面 + '/login');
-				} else if (访问路径 === 'admin' || 访问路径.startsWith('admin/')) {//验证cookie后响应管理页面
-					const cookies = request.headers.get('Cookie') || '';
-					const authCookie = cookies.split(';').find(c => c.trim().startsWith('auth='))?.split('=')[1];
-					// 没有cookie或cookie错误，跳转到/login页面
-					if (!authCookie || authCookie !== await MD5MD5(UA + 加密秘钥 + 管理员密码)) return new Response('重定向中...', { status: 302, headers: { 'Location': '/login' } });
+				} else if (管理路径) {
 					if (访问路径 === 'admin/log.json') {// 读取日志内容
 						const 读取日志内容 = await env.KV.get('log.json') || '[]';
 						return new Response(读取日志内容, { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
@@ -226,7 +269,7 @@ export default {
 						return new Response(JSON.stringify(检测代理响应, null, 2), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 					}
 
-					config_JSON = await 读取config_JSON(env, host, userID, UA);
+					if (访问路径 !== 'admin/init') config_JSON = await 读取config_JSON(env, host, userID, UA);
 
 					if (访问路径 === 'admin/init') {// 重置配置为默认值
 						try {
@@ -241,7 +284,7 @@ export default {
 					} else if (request.method === 'POST') {// 处理 KV 操作（POST 请求）
 						if (访问路径 === 'admin/config.json') { // 保存config.json配置
 							try {
-								const newConfig = await request.json();
+								const newConfig = 管理数据;
 								// 验证配置完整性
 								if (!newConfig.UUID || !newConfig.HOST) return new Response(JSON.stringify({ error: '配置不完整' }), { status: 400, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 
@@ -256,7 +299,7 @@ export default {
 							}
 						} else if (访问路径 === 'admin/cf.json') { // 保存cf.json配置
 							try {
-								const newConfig = await request.json();
+								const newConfig = 管理数据;
 								const CF_JSON = { Email: null, GlobalAPIKey: null, AccountID: null, APIToken: null, UsageAPI: null };
 								if (!newConfig.init || newConfig.init !== true) {
 									if (newConfig.Email && newConfig.GlobalAPIKey) {
@@ -283,7 +326,7 @@ export default {
 							}
 						} else if (访问路径 === 'admin/tg.json') { // 保存tg.json配置
 							try {
-								const newConfig = await request.json();
+								const newConfig = 管理数据;
 								if (newConfig.init && newConfig.init === true) {
 									const TG_JSON = { BotToken: null, ChatID: null };
 									await env.KV.put('tg.json', JSON.stringify(TG_JSON, null, 2));
@@ -301,7 +344,7 @@ export default {
 							}
 						} else if (区分大小写访问路径 === 'admin/ADD.txt') { // 保存自定义优选IP
 							try {
-								const customIPs = await request.text();
+								const customIPs = 管理数据;
 								await env.KV.put('ADD.txt', customIPs);// 保存到 KV
 								失效KV短缓存(env.KV, 'ADD.txt');
 								ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Save_Custom_IPs', config_JSON));
@@ -332,12 +375,13 @@ export default {
 					const 请求TOKEN = url.searchParams.get('token');
 					const 用户客户端请求订阅 = 请求TOKEN === 订阅TOKEN;
 					const 当前日序号 = Math.floor(Date.now() / 86400000);
-					const 订阅转换后端TOKEN种子 = base64SecretEncode(订阅TOKEN, userID);
-					const [今日订阅转换后端专属TOKEN, 昨日订阅转换后端专属TOKEN] = await Promise.all([
-						MD5MD5(订阅转换后端TOKEN种子 + 当前日序号),
-						MD5MD5(订阅转换后端TOKEN种子 + (当前日序号 - 1)),
-					]);
-					const 订阅转换后端请求订阅 = 请求TOKEN === 今日订阅转换后端专属TOKEN || 请求TOKEN === 昨日订阅转换后端专属TOKEN;
+					let 今日订阅转换后端专属TOKEN, 订阅转换后端请求订阅 = false;
+					if (!用户客户端请求订阅 && 请求TOKEN) {
+						const seed = base64SecretEncode(订阅TOKEN, userID);
+						const [today, yesterday] = await Promise.all([MD5MD5(seed + 当前日序号), MD5MD5(seed + (当前日序号 - 1))]);
+						今日订阅转换后端专属TOKEN = today;
+						订阅转换后端请求订阅 = 请求TOKEN === today || 请求TOKEN === yesterday;
+					}
 					if (用户客户端请求订阅 || 订阅转换后端请求订阅 || 作为优选订阅生成器) {
 						config_JSON = await 读取config_JSON(env, host, userID, UA);
 						if (作为优选订阅生成器) ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Get_Best_SUB', config_JSON, false));
@@ -489,6 +533,7 @@ export default {
 								}
 							}).filter(item => item !== null).join('\n');
 						} else { // 订阅转换
+							今日订阅转换后端专属TOKEN ??= await MD5MD5(base64SecretEncode(订阅TOKEN, userID) + 当前日序号);
 							const 订阅转换URL = `${config_JSON.订阅转换配置.SUBAPI}/sub?target=${订阅类型}&url=${encodeURIComponent(url.protocol + '//' + url.host + '/sub?target=mixed&token=' + 今日订阅转换后端专属TOKEN + '&cnIspCode=' + 识别运营商(request) + (url.searchParams.has('sub') && url.searchParams.get('sub') != '' ? `&sub=${url.searchParams.get('sub')}` : ''))}&config=${encodeURIComponent(config_JSON.订阅转换配置.SUBCONFIG)}&emoji=${config_JSON.订阅转换配置.SUBEMOJI}&list=${config_JSON.订阅转换配置.SUBLIST}&scv=${config_JSON.跳过证书验证}&xudp=${config_JSON.订阅转换配置.XUDP}&udp=${config_JSON.订阅转换配置.UDP}&tls13=${config_JSON.订阅转换配置.TLS13}&append_type=${config_JSON.订阅转换配置.APPEND_TYPE}&sort=${config_JSON.订阅转换配置.SORT}&expand=${config_JSON.订阅转换配置.EXPAND}`;
 							try {
 								const response = await 带超时请求(订阅转换URL, { headers: { 'User-Agent': 'Subconverter for ' + 订阅类型 + ' edge' + 'tunnel (https://github.com/' + 特征码字典[1] + '/edge' + 'tunnel) Uid/0x' + 本机标识头 + ' Version/' + EDT_版本号 } }, 10000);
@@ -528,10 +573,6 @@ export default {
 						}
 						return new Response(订阅内容, { status: 200, headers: responseHeaders });
 					}
-				} else if (访问路径 === 'locations') {//反代locations列表
-					const cookies = request.headers.get('Cookie') || '';
-					const authCookie = cookies.split(';').find(c => c.trim().startsWith('auth='))?.split('=')[1];
-					if (authCookie && authCookie == await MD5MD5(UA + 加密秘钥 + 管理员密码)) return fetch(new Request('https://speed.cloudflare.com/locations', { headers: { 'Referer': 'https://speed.cloudflare.com/' } }));
 				} else if (访问路径 === 'robots.txt') return new Response('User-agent: *\nDisallow: /', { status: 200, headers: { 'Content-Type': 'text/plain; charset=UTF-8' } });
 			} else if (!envUUID) return fetch(Pages静态页面 + '/noKV').then(r => { const headers = new Headers(r.headers); headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate'); headers.set('Pragma', 'no-cache'); headers.set('Expires', '0'); return new Response(r.body, { status: 404, statusText: r.statusText, headers }) });
 		}

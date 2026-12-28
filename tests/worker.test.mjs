@@ -12,6 +12,34 @@ const runtime = (fetch = async () => {throw Error('offline')}) => load(fetch, {
 	subtle: {digest: async (alg, data) => Uint8Array.from(createHash(alg).update(data).digest()).buffer}
 });
 const w = runtime();
+test('maintenance switch stops all route families before accessing configuration', async () => {
+	const env={SERVICE_DISABLED:'1',get ADMIN(){throw Error('unexpected access')}};
+	for (const path of ['/', '/admin', '/version', '/sub', '/?bridge', '/api/v1/ws', '/api/v1/session']) {
+		const response=await w.worker.fetch(new Request('https://edge.test'+path),env,{});
+		assert.equal(response.status,503);
+		assert.equal(response.headers.get('cache-control'),'no-store');
+	}
+});
+test('management checks precede KV, body parsing and outbound setup', async () => {
+	let reads=0, writes=0;
+	const env={ADMIN:'example', UUID:id, OFF_LOG:'1', get PROXYIP(){throw Error('unexpected setup')},
+		KV:{get(k){reads++;return k==='log.json'?'[]':null},put(){writes++}}};
+	const send=(path,options={})=>w.worker.fetch(new Request('https://edge.test'+path,options),env,{waitUntil(){}});
+	const payload={method:'POST',body:'invalid'};
+	const reject=await send('/admin/config.json',payload);
+	assert.equal(reject.status,302);
+	assert.equal(reject.headers.get('location'),'/login');
+	const login=await send('/login',{method:'POST',body:'password=example'});
+	const cookie=login.headers.get('set-cookie').split(';')[0];
+	assert.equal((await send('/admin/init',{headers:{cookie,origin:'https://elsewhere.test'}})).status,403);
+	assert.equal((await send('/admin/config.json',{...payload,headers:{cookie}})).status,400);
+	assert.equal((await send('/admin/tg.json',{method:'POST',headers:{cookie},body:'x'.repeat(65537)})).status,413);
+	assert.equal((await send('/admin',{headers:{cookie,Upgrade:'websocket'}})).status,403);
+	assert.equal(reads,0);
+	assert.equal(writes,0);
+	assert.equal((await send('/admin/log.json',{headers:{cookie}})).status,200);
+	assert.equal(reads,1);
+});
 test('missing or blank credentials disable all request handlers', async () => {
 	for (const path of ['/', '/version', '/api/v1/session', '/api/v1/ws', '/?bridge', '/sub', '/admin']) {
 		for (const env of [{}, {ADMIN:'   '}]) {
