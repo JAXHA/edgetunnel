@@ -6,7 +6,7 @@ const Pages静态页面 = 'https://edt-pages.github.io', EDT_版本号 = Number(
 const WS早期数据最大字节 = 8 * 1024, WS早期数据最大头长度 = Math.ceil(WS早期数据最大字节 * 4 / 3) + 4;
 const 上行合包目标字节 = 20 * 1024, 上行队列最大字节 = 16 * 1024 * 1024, 上行队列最大条目 = 4096;
 const 下行Grain包字节 = 32 * 1024, 下行Grain尾部阈值 = 512, 下行Grain低水位字节 = Math.max(4096, 下行Grain尾部阈值 * 12), 下行Grain最大等待轮次 = 4;
-const TCP并发拨号上限 = 3, 反代并发拨号上限 = 3, TCP并发拨号默认值 = 2, 反代并发拨号默认值 = 1;
+const TCP并发拨号上限 = 3, 反代并发拨号上限 = 3, TCP并发拨号默认值 = 1, 反代并发拨号默认值 = 1;
 const DNS转发超时毫秒 = 5000, 外部请求默认超时毫秒 = 8000, TCP连接超时毫秒 = 2000;
 const DoH响应最大字节 = 64 * 1024, CIDR响应最大字节 = 256 * 1024, CF用量响应最大字节 = 512 * 1024;
 const 订阅转换响应最大字节 = 4 * 1024 * 1024, 外部订阅响应最大字节 = 2 * 1024 * 1024;
@@ -38,6 +38,9 @@ export default {
 		const 管理员密码 = env.ADMIN || env.admin || env.PASSWORD || env.password || env.pswd || env.TOKEN || env.KEY || env.UUID || env.uuid;
 		const 加密秘钥 = env.KEY || '勿动此默认密钥，有需求请自行通过添加变量KEY进行修改';
 		const uuidRegex = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/;
+		if (typeof 管理员密码 !== 'string' || !管理员密码.trim()) {
+			return new Response('Service not configured', { status: 503, headers: { 'Cache-Control': 'no-store' } });
+		}
 		const envUUID = env.UUID || env.uuid;
 		const 固定UUID = envUUID && uuidRegex.test(envUUID);
 		const userIDMD5 = 固定UUID ? null : await MD5MD5(管理员密码 + 加密秘钥);
@@ -45,11 +48,11 @@ export default {
 		const hosts = env.HOST ? (await 整理成数组(env.HOST)).map(h => h.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0]) : [url.hostname];
 		const host = hosts[0];
 		const 访问路径 = url.pathname.slice(1).toLowerCase();
-		调试日志打印 = ['1', 'true'].includes(env.DEBUG) || 调试日志打印;
+		调试日志打印 = ['1', 'true'].includes(env.DEBUG);
 		const 当前预加载竞速拨号 = ['1', 'true'].includes(env.PRELOAD_RACE_DIAL);
 		const 当前反代并发拨号数 = Math.min(反代并发拨号上限, Math.max(1, Number(env.PROXY_CONCURRENT_DIAL) || 反代并发拨号默认值));
-		let 当前TCP并发拨号数 = Math.min(TCP并发拨号上限, Math.max(1, Number(env.TCP_CONCURRENT_DIAL) || TCP并发拨号默认值));
-		if (!env.TCP_CONCURRENT_DIAL && 识别运营商(request) === 'cmcc') 当前TCP并发拨号数 = 1;
+		// 未配置时只发起一次直连，避免同一目标的重复握手。
+		const 当前TCP并发拨号数 = Math.min(TCP并发拨号上限, Math.max(1, Number(env.TCP_CONCURRENT_DIAL) || TCP并发拨号默认值));
 		const 当前拨号配置 = { TCP并发拨号数: 当前TCP并发拨号数, 反代并发拨号数: 当前反代并发拨号数, 预加载竞速拨号: 当前预加载竞速拨号 };
 		当前拨号配置.错峰毫秒 = Math.min(500, Math.max(0, Math.floor(Number(env.TCP_RACE_DELAY_MS) || 0)));
 		当前拨号配置.直通上行 = ['1', 'true'].includes(env.XHTTP_DIRECT_PIPE);
@@ -77,33 +80,23 @@ export default {
 			return 飞机票务处理请求(request, SECRET, BOOT);
 		} else if (访问路径 === 'version') {// 版本信息接口
 			const 请求UUID = (url.searchParams.get('uuid') || '').toLowerCase();
-			if (uuidRegex.test(请求UUID)) {
-				const 目标UUID = String(userID).toLowerCase();
-				let 请求前8总和 = 0, 目标前8总和 = 0;
-				for (let i = 0; i < 8; i++) {
-					const 请求码 = 请求UUID.charCodeAt(i);
-					请求前8总和 += 请求码 <= 57 ? 请求码 - 48 : 请求码 - 87;
-					const 目标码 = 目标UUID.charCodeAt(i);
-					目标前8总和 += 目标码 <= 57 ? 目标码 - 48 : 目标码 - 87;
-				}
-				if (请求前8总和 === 目标前8总和 && 请求UUID.slice(-12) === 目标UUID.slice(-12)) return new Response(JSON.stringify({ Version: EDT_版本号 }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
-			}
+			if (!uuidRegex.test(请求UUID) || 请求UUID !== userID) return new Response(null, { status: 403 });
+			return Response.json({ Version: EDT_版本号 }, { headers: { 'Cache-Control': 'no-store' } });
 		} else if (管理员密码 && upgradeHeader === 'websocket') {// WebSocket代理
 			const 反代上下文 = await 创建反代上下文();
-			log(`[WebSocket] 命中请求: ${url.pathname}${url.search}`);
+			log(`[WebSocket] 命中请求`);
 			return await 处理WS请求(request, userID, url, 反代上下文);
 		} else if (管理员密码 && !访问路径.startsWith('admin/') && 访问路径 !== 'login' && request.method === 'POST') {// gRPC/埃克斯HTTP代理
 			const 反代上下文 = await 创建反代上下文();
 			const 命中埃克斯HTTP特征 = !!request.headers.get(本机标识头) || !!url.searchParams.get(本机标识键);
 			if (!命中埃克斯HTTP特征 && contentType.startsWith('application/grpc')) {
-				log(`[gRPC] 命中请求: ${url.pathname}${url.search}`);
+				log(`[gRPC] 命中请求`);
 				return await 处理gRPC请求(request, userID, 反代上下文);
 			}
-			log(`[埃克斯HTTP] 命中请求: ${url.pathname}${url.search}`);
+			log(`[埃克斯HTTP] 命中请求`);
 			return await 处理埃克斯HTTP请求(request, userID, 反代上下文);
 		} else {
 			if (url.protocol === 'http:') return Response.redirect(url.href.replace(`http://${url.hostname}`, `https://${url.hostname}`), 301);
-			if (!管理员密码) return fetch(Pages静态页面 + '/noADMIN').then(r => { const headers = new Headers(r.headers); headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate'); headers.set('Pragma', 'no-cache'); headers.set('Expires', '0'); return new Response(r.body, { status: 404, statusText: r.statusText, headers }) });
 			if (env.KV && typeof env.KV.get === 'function') {
 				const 区分大小写访问路径 = url.pathname.slice(1);
 				if (区分大小写访问路径 === 加密秘钥 && 加密秘钥 !== '勿动此默认密钥，有需求请自行通过添加变量KEY进行修改') {//快速订阅
@@ -115,7 +108,13 @@ export default {
 					const authCookie = cookies.split(';').find(c => c.trim().startsWith('auth='))?.split('=')[1];
 					if (authCookie == await MD5MD5(UA + 加密秘钥 + 管理员密码)) return new Response('重定向中...', { status: 302, headers: { 'Location': '/admin' } });
 					if (request.method === 'POST') {
-						const formData = await request.text();
+						let formData;
+						try {
+							formData = await 读取限制响应文本(request, 16 * 1024, 5000, 'login timeout');
+						} catch (error) {
+							const status = error.message === 'response body too large' ? 413 : error.message === 'login timeout' ? 408 : 400;
+							return new Response(null, {status});
+						}
 						const params = new URLSearchParams(formData);
 						const 输入密码 = params.get('password');
 						if (输入密码 === (typeof 管理员密码 === 'string' ? 管理员密码.replace(/[\r\n]/g, '') : 管理员密码)) {
@@ -7820,7 +7819,7 @@ if(!init&&aNonce&&android&&typeof android.postMessage==='function'){ const aPort
 				headers.get("Content-Type")?.trim().toLowerCase() !== "application/octet-stream") return respond();
 			if (!(auth === cfg.boot || (await verifyToken(auth, cfg.boot, "bootstrap")))) return respond();
 			try {
-				const body = new Uint8Array(await req.arrayBuffer());
+				const body = await 读取限制响应字节(req, 9, 5000, 'session timeout');
 				if (body.byteLength !== 9 || body[0] !== 16 || body[1] || body[2] || body[3] ||
 					new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(4, false) !== 1 || body[8] !== 1) {
 					throw Error();

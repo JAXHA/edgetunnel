@@ -12,6 +12,30 @@ const runtime = (fetch = async () => {throw Error('offline')}) => load(fetch, {
 	subtle: {digest: async (alg, data) => Uint8Array.from(createHash(alg).update(data).digest()).buffer}
 });
 const w = runtime();
+test('missing or blank credentials disable all request handlers', async () => {
+	for (const path of ['/', '/version', '/api/v1/session', '/api/v1/ws', '/?bridge', '/sub', '/admin']) {
+		for (const env of [{}, {ADMIN:'   '}]) {
+			const response = await w.worker.fetch(new Request('https://edge.test'+path), env, {});
+			assert.equal(response.status,503);
+		}
+	}
+});
+test('version requires a complete matching UUID', async () => {
+	const req = value => new Request('https://edge.test/version?uuid='+value);
+	for (const value of ['',id.replace('89ab','89ac')]) {
+		assert.equal((await w.worker.fetch(req(value),{UUID:id},{})).status,403);
+	}
+	assert.equal((await w.worker.fetch(req(id.toUpperCase()),{UUID:id},{})).status,200);
+});
+test('login enforces a streamed size limit and accepts valid forms', async () => {
+	const login = body => w.worker.fetch(new Request('https://edge.test/login',{method:'POST',body,duplex:'half'}),
+		{UUID:id,ADMIN:'sample',KV:{get(){}}},{});
+	const ok = await login('password=sample');
+	assert.equal(ok.status,200);
+	assert.ok(ok.headers.get('set-cookie')?.includes('HttpOnly'));
+	const body = new ReadableStream({start(c){c.enqueue(new Uint8Array(16384));c.enqueue(new Uint8Array(1));c.close()}});
+	assert.equal((await login(body)).status,413);
+});
 test('Pages preview: version endpoint runs without Cloudflare metadata', async () => {
 	const req = new Request('https://edge.test/version?uuid=' + id);
 	const res = await w.worker.fetch(req, {UUID:id}, {});
@@ -95,7 +119,7 @@ test('oversized and stalled upstream bodies cancel the live stream', async () =>
 	}
 });
 test('dial race closes pending losers, fast successes suppress delayed backups', async () => {
-	for (const delay of [0,100]) {
+	for (const delay of [undefined,0,100]) {
 		const calls = [], writes = [];
 		const fetcher = {connect() {
 			const other = Promise.withResolvers();
@@ -105,11 +129,11 @@ test('dial race closes pending losers, fast successes suppress delayed backups',
 			calls.push(tcp);
 			return tcp;
 		}};
-		const ctx = {拨号配置:{TCP并发拨号数:2,错峰毫秒:delay}};
+		const ctx = {拨号配置:delay === undefined ? {} : {TCP并发拨号数:2,错峰毫秒:delay}};
 		const winner = await w.forwardataTCP('host.test',443,query,channel(),null,{},id,{fetcher},ctx,false,null,true);
 		assert.equal(winner,calls[0]);
-		assert.equal(calls.length, delay ? 1 : 2);
-		if (!delay) assert.ok(calls[1].closedByUs);
+		assert.equal(calls.length, delay === 0 ? 2 : 1);
+		if (delay === 0) assert.ok(calls[1].closedByUs);
 		assert.deepEqual(writes,[query]);
 	}
 });
