@@ -11,7 +11,7 @@ const DNS转发超时毫秒 = 5000, 外部请求默认超时毫秒 = 8000, TCP�
 const DoH响应最大字节 = 64 * 1024, CIDR响应最大字节 = 256 * 1024, CF用量响应最大字节 = 512 * 1024;
 const 订阅转换响应最大字节 = 4 * 1024 * 1024, 外部订阅响应最大字节 = 2 * 1024 * 1024;
 const 原始DNSDoH服务 = 'https://cloudflare-dns.com/dns-query';
-let CF使用量缓存 = { key: '', data: null, expiresAt: 0, pending: null };
+const CF使用量缓存 = new WeakMap();
 const CIDR内容缓存 = new Map();
 const KV原始内容缓存 = new WeakMap();
 ///////////////////////////////////////////////////////查杀特征码///////////////////////////////////////////////
@@ -269,6 +269,13 @@ export default {
 						return new Response(JSON.stringify(检测代理响应, null, 2), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 					}
 
+					if (request.method === 'GET' || request.method === 'HEAD') {
+						if (访问路径 === 'admin/cf.json') return Response.json(request.cf ?? {}, {headers:{'Cache-Control':'no-store'}});
+						if (区分大小写访问路径 === 'admin/ADD.txt') {
+							const saved = await 读取KV短缓存(env.KV, 'ADD.txt');
+							if (saved && saved !== 'null') return 返回地址文本(saved, request);
+						}
+					}
 					if (访问路径 !== 'admin/init') config_JSON = await 读取config_JSON(env, host, userID, UA);
 
 					if (访问路径 === 'admin/init') {// 重置配置为默认值
@@ -357,11 +364,8 @@ export default {
 					} else if (访问路径 === 'admin/config.json') {// 处理 admin/config.json 请求，返回JSON
 						return new Response(JSON.stringify(config_JSON, null, 2), { status: 200, headers: { 'Content-Type': 'application/json' } });
 					} else if (区分大小写访问路径 === 'admin/ADD.txt') {// 处理 admin/ADD.txt 请求，返回本地优选IP
-						let 本地优选IP = await 读取KV短缓存(env.KV, 'ADD.txt') || 'null';
-						if (本地优选IP == 'null') 本地优选IP = (await 生成随机IP(request, config_JSON.优选订阅生成.本地IP库.随机数量, config_JSON.优选订阅生成.本地IP库.指定端口))[1];
-						return new Response(本地优选IP, { status: 200, headers: { 'Content-Type': 'text/plain;charset=utf-8', 'asn': request.cf?.asn ?? 0 } });
-					} else if (访问路径 === 'admin/cf.json') {// CF配置文件
-						return new Response(JSON.stringify(request.cf, null, 2), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
+						const [, text] = await 生成随机IP(request, config_JSON.优选订阅生成.本地IP库.随机数量, config_JSON.优选订阅生成.本地IP库.指定端口);
+						return 返回地址文本(text, request);
 					}
 
 					ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Admin_Login', config_JSON));
@@ -383,7 +387,7 @@ export default {
 						订阅转换后端请求订阅 = 请求TOKEN === today || 请求TOKEN === yesterday;
 					}
 					if (用户客户端请求订阅 || 订阅转换后端请求订阅 || 作为优选订阅生成器) {
-						config_JSON = await 读取config_JSON(env, host, userID, UA);
+						config_JSON = await 读取config_JSON(env, host, userID, UA, false, 订阅TOKEN);
 						if (作为优选订阅生成器) ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Get_Best_SUB', config_JSON, false));
 						else ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Get_SUB', config_JSON));
 						const ua = UA.toLowerCase();
@@ -4190,6 +4194,31 @@ async function withTimeout(promise, timeoutMs, message) {
 	}
 }
 
+function 返回地址文本(text, request) {
+	return new Response(text, {headers:{'Content-Type':'text/plain;charset=utf-8', 'asn':String(request.cf?.asn ?? 0), 'Cache-Control':'no-store'}});
+}
+
+// 同一绑定和配置只保留最近一项用量，迟到的旧请求不能覆盖新配置。
+async function 缓存用量(KV, key, loader, fallback) {
+	const cached = CF使用量缓存.get(KV);
+	if (cached?.key === key) {
+		if (cached.pending) return cached.pending;
+		if (cached.expiresAt > Date.now()) return cached.data ?? fallback;
+	}
+	const entry = {key, pending:Promise.resolve().then(loader)};
+	CF使用量缓存.set(KV, entry);
+	try {
+		entry.data = await entry.pending;
+		entry.expiresAt = Date.now() + 60000;
+		return entry.data;
+	} catch (error) {
+		entry.expiresAt = Date.now() + 10000;
+		throw error;
+	} finally {
+		entry.pending = null;
+	}
+}
+
 function 获取KV缓存(KV) {
 	if (!KV原始内容缓存.has(KV)) KV原始内容缓存.set(KV, new Map());
 	return KV原始内容缓存.get(KV);
@@ -4221,6 +4250,7 @@ function 写入KV短缓存(KV, key, data, ttlMs = 5000) {
 
 function 失效KV短缓存(KV, key) {
 	获取KV缓存(KV).delete(key);
+	if (key === 'cf.json') CF使用量缓存.delete(KV);
 }
 
 async function 读取限制响应字节(response, maxBytes, timeoutMs, message = 'response body timed out') {
@@ -5924,7 +5954,17 @@ function 合并缺省配置(目标, 默认值) {
 	return 目标;
 }
 
-async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重置配置 = false) {
+async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重置配置 = false, 已验证订阅令牌 = null) {
+	// 互相独立的配置并行读取。订阅通知按需自行读取 TG 设置。
+	const 读取配置项 = key => 读取KV短缓存(env.KV, key).catch(() => {
+		console.error('配置读取失败', key);
+		return null;
+	});
+	const 配置读取 = Promise.all([
+		重置配置 ? null : 读取配置项('config.json'),
+		已验证订阅令牌 === null ? 读取配置项('tg.json') : null,
+		读取配置项('cf.json')
+	]);
 	let config_JSON;
 	const _p = 特征码字典[0];
 	const xmux默认值 = {
@@ -5974,7 +6014,7 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 			SUB: null,
 			SUBNAME: "edge" + "tunnel",
 			SUBUpdateTime: 3, // 订阅更新时间（小时）
-			TOKEN: await MD5MD5(hostname + userID),
+			TOKEN: 已验证订阅令牌 ?? await MD5MD5(hostname + userID),
 		},
 		订阅转换配置: {
 			SUBAPI: `https://SUBAPI.${特征码字典[1]}ssss.net`,
@@ -6041,18 +6081,17 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 		}
 	};
 
+	const [configJSON, TG_TXT, CF_TXT] = await 配置读取;
+	// 仅显式重置或保存时写入，避免并发首次读取产生重复写入。
+	if (重置配置) {
+		const text = JSON.stringify(默认配置JSON, null, 2);
+		await env.KV.put('config.json', text);
+		写入KV短缓存(env.KV, 'config.json', text);
+	}
 	try {
-		let configJSON = await 读取KV短缓存(env.KV, 'config.json');
-		if (!configJSON || 重置配置 == true) {
-			const 默认配置文本 = JSON.stringify(默认配置JSON, null, 2);
-			await env.KV.put('config.json', 默认配置文本);
-			写入KV短缓存(env.KV, 'config.json', 默认配置文本);
-			config_JSON = 默认配置JSON;
-		} else {
-			config_JSON = JSON.parse(configJSON);
-		}
-	} catch (error) {
-		console.error(`读取config_JSON出错: ${error.message}`);
+		config_JSON = configJSON ? JSON.parse(configJSON) : 默认配置JSON;
+	} catch {
+		console.error('config.json 格式错误');
 		config_JSON = 默认配置JSON;
 	}
 	config_JSON = 合并缺省配置(config_JSON, 默认配置JSON);
@@ -6145,12 +6184,7 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 	const 初始化TG_JSON = { BotToken: null, ChatID: null };
 	config_JSON.TG = { 启用: config_JSON.TG.启用 ? config_JSON.TG.启用 : false, ...初始化TG_JSON };
 	try {
-		const TG_TXT = await 读取KV短缓存(env.KV, 'tg.json');
-		if (!TG_TXT) {
-			const 初始化TG文本 = JSON.stringify(初始化TG_JSON, null, 2);
-			await env.KV.put('tg.json', 初始化TG文本);
-			写入KV短缓存(env.KV, 'tg.json', 初始化TG文本);
-		} else {
+		if (TG_TXT) {
 			const TG_JSON = JSON.parse(TG_TXT);
 			config_JSON.TG.ChatID = TG_JSON.ChatID ? TG_JSON.ChatID : null;
 			config_JSON.TG.BotToken = TG_JSON.BotToken ? 掩码敏感信息(TG_JSON.BotToken) : null;
@@ -6162,27 +6196,9 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 	const 初始化CF_JSON = { Email: null, GlobalAPIKey: null, AccountID: null, APIToken: null, UsageAPI: null };
 	config_JSON.CF = { ...初始化CF_JSON, Usage: { success: false, pages: 0, workers: 0, total: 0, max: 100000 } };
 	try {
-		const CF_TXT = await 读取KV短缓存(env.KV, 'cf.json');
-		if (!CF_TXT) {
-			const 初始化CF文本 = JSON.stringify(初始化CF_JSON, null, 2);
-			await env.KV.put('cf.json', 初始化CF文本);
-			写入KV短缓存(env.KV, 'cf.json', 初始化CF文本);
-		} else {
+		if (CF_TXT) {
 			const CF_JSON = JSON.parse(CF_TXT);
-			const 获取缓存CF使用量 = async (cacheKey, loader) => {
-				const now = Date.now();
-				if (CF使用量缓存.key === cacheKey && CF使用量缓存.expiresAt > now) return CF使用量缓存.data ?? config_JSON.CF.Usage;
-				if (CF使用量缓存.key === cacheKey && CF使用量缓存.pending) return CF使用量缓存.pending;
-				const pending = Promise.resolve().then(loader).then(data => {
-					CF使用量缓存 = { key: cacheKey, data, expiresAt: Date.now() + 60 * 1000, pending: null };
-					return data;
-				}).catch(error => {
-					CF使用量缓存 = { key: cacheKey, data: null, expiresAt: Date.now() + 10 * 1000, pending: null };
-					throw error;
-				});
-				CF使用量缓存 = { key: cacheKey, data: null, expiresAt: 0, pending };
-				return pending;
-			};
+			const 获取缓存CF使用量 = (key, loader) => 缓存用量(env.KV, key, loader, config_JSON.CF.Usage);
 			if (CF_JSON.UsageAPI) {
 				try {
 					const Usage = await 获取缓存CF使用量(CF_TXT, async () => {

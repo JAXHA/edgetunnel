@@ -18,7 +18,7 @@ async function run(compatibilityDate) {
 		dev:{outboundService:{type:'fetcher',handler:async()=>new Response(null,{status:503})}}
 	}]});
 	try {
-		const dispatch = path => mf.dispatchFetch('https://edge.test'+path,{cf:{colo:'TEST'},redirect:'manual'});
+		const dispatch = (path, options={}) => mf.dispatchFetch('https://edge.test'+path,{cf:{colo:'TEST'},redirect:'manual',...options});
 		const version = await dispatch('/version?uuid='+UUID);
 		assert.equal(version.status,200);
 		const kv = await mf.getKVNamespace('KV');
@@ -32,6 +32,15 @@ async function run(compatibilityDate) {
 		assert.equal(proxies.length,2);
 		assert.equal(proxies[0].network,'xhttp');
 		assert.equal(proxies[0].uuid,UUID);
+		const login = await dispatch('/login',{method:'POST',body:'password=sample'});
+		assert.equal(login.status,200);
+		const headers={cookie:login.headers.get('set-cookie').split(';')[0]};
+		const saved = await dispatch('/admin/ADD.txt',{headers});
+		assert.equal(saved.status,200);
+		assert.equal(await saved.text(),await kv.get('ADD.txt'));
+		assert.equal((await dispatch('/admin/config.json',{headers})).status,200);
+		assert.equal(await kv.get('cf.json'),null);
+		assert.equal(await kv.get('tg.json'),null);
 		console.log(file,compatibilityDate,'OK');
 	} finally { await mf.dispose(); }
 }

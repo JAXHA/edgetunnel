@@ -7,11 +7,42 @@ const { parse } = createRequire(import.meta.url)('yaml');
 const src = readFileSync(new URL('../_worker.js', import.meta.url), 'utf8');
 const id = '01234567-89ab-4cde-8012-3456789abcde';
 const load = new Function('fetch', 'crypto', src.replace('export default {', 'const worker = {') +
-	'\nreturn {worker, MD5MD5, 创建长度帧解析器, forwardataudp, 转发木马UDP数据, DNS长度帧, 读取KV短缓存, 失效KV短缓存, 读取限制响应字节, isSpeedTestSite, forwardataTCP, 请求优选API, 获取传输协议配置};');
+	'\nreturn {worker, MD5MD5, 创建长度帧解析器, forwardataudp, 转发木马UDP数据, DNS长度帧, 读取KV短缓存, 失效KV短缓存, 读取限制响应字节, isSpeedTestSite, forwardataTCP, 请求优选API, 获取传输协议配置, 读取config_JSON, 缓存用量};');
 const runtime = (fetch = async () => {throw Error('offline')}) => load(fetch, {
 	subtle: {digest: async (alg, data) => Uint8Array.from(createHash(alg).update(data).digest()).buffer}
 });
 const w = runtime();
+test('16 concurrent first reads are read-only, coalesced and independently mutable',async()=>{
+	const reads=[], writes=[];
+	const KV={get(k){reads.push(k);return null},put(k){writes.push(k)}};
+	const read=()=>w.读取config_JSON({KV},'edge.test',id);
+	const results=await Promise.all(Array.from({length:16},read));
+	assert.deepEqual(reads.sort(),['cf.json','config.json','tg.json']);
+	assert.deepEqual(writes,[]);
+	results[0].TG.启用=true;
+	assert.equal(results[1].TG.启用,false);
+	const reset=await w.读取config_JSON({KV},'edge.test',id,'UA',true);
+	assert.deepEqual(writes,['config.json']);
+	assert.equal((await read()).TIME,reset.TIME);
+	assert.equal(reads.length,3);
+});
+test('a failed reset leaves the prior configuration intact',async()=>{
+	const KV={get:k=>k==='config.json'?JSON.stringify({PATH:'/saved'}):null,put(){throw Error('write failure')}};
+	assert.equal((await w.读取config_JSON({KV},'edge.test',id)).PATH,'/saved');
+	await assert.rejects(w.读取config_JSON({KV},'edge.test',id,'UA',true),/write failure/);
+	assert.equal((await w.读取config_JSON({KV},'edge.test',id)).PATH,'/saved');
+});
+test('usage cache isolates KV bindings and ignores stale completions after invalidation',async()=>{
+	const a={}, b={}, pending=Promise.withResolvers();
+	const old=w.缓存用量(a,'ref',()=>pending.promise);
+	assert.equal(await w.缓存用量(b,'ref',()=>2),2);
+	w.失效KV短缓存(a,'cf.json');
+	assert.equal(await w.缓存用量(a,'ref',()=>3),3);
+	pending.resolve(1);
+	assert.equal(await old,1);
+	assert.equal(await w.缓存用量(a,'ref',()=>4),3);
+	assert.equal(await w.缓存用量(b,'ref',()=>4),2);
+});
 test('maintenance switch stops all route families before accessing configuration', async () => {
 	const env={SERVICE_DISABLED:'1',get ADMIN(){throw Error('unexpected access')}};
 	for (const path of ['/', '/admin', '/version', '/sub', '/?bridge', '/api/v1/ws', '/api/v1/session']) {
