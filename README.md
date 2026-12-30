@@ -131,7 +131,7 @@
 | **TCP_CONCURRENT_DIAL**   | ❌ | `2` | **TCP 并发拨号数**，默认值为`2`；设置后不再根据中国移动网络自动降为单路 |
 | **PROXY_CONCURRENT_DIAL** | ❌ | `1` | 反代每批最多同时拨号 1–3 路。增加并发会增加握手开销，效果取决于线路。 |
 | **TCP_RACE_DELAY_MS** | ❌ | `0` | 直连备用拨号间隔，范围 0–500 毫秒。默认同时发起。首路很快连通时，设置正值可避免额外握手，首路卡住时会延后启用备选。 |
-| **XHTTP_DIRECT_PIPE** | ❌ | `0` | 实验选项。设为 `1` 时 XHTTP 的 TCP 首包之后直接使用 Streams 管道。默认保留小包合并。 |
+| **XHTTP_DIRECT_PIPE** | ❌ | `0` | 默认自适应。XHTTP 上行首块立即写入，后续合并小块。250 毫秒计数窗口内累计达到 64 KiB 后，余下上传切换到 Streams 管道。设为 `1` 则从 TCP 首包后直接使用管道。 |
 | **NATIVE_CLASH** | ❌ | `0` | 设置为`1`或`true`后，Clash/Mihomo 请求默认走原生 YAML 生成；也可仅在订阅地址追加 `native=1` |
 | **NATIVE_XHTTP** | ❌ | `0` | 设置为`1`或`true`后，原生 VLESS Clash YAML 强制使用 XHTTP/H2；也可在地址追加 `xhttp=1` |
 
@@ -210,7 +210,17 @@ Mihomo/Clash 客户端可以直接请求原生 YAML，减少第三方转换服�
 
 在开发目录安装测试依赖 `npm install --no-save --ignore-scripts yaml@2.9.1`，再运行 `node --test tests/worker.test.mjs`。运行 `node tests/bench.mjs` 可比较旧版和新版 gRPC 拆帧的本机耗时。部署单文件不需要测试依赖。
 
-线上对照时固定同一节点，关闭自动选路。每次只改变一个选项，交替测试至少 30 次，记录首字节时间中位数、P95、失败次数和持续下载速度。分别测试 Wi-Fi 和蜂窝网络。若失败率升高或 P95 恶化，两个实验变量设为 0 即可恢复原拨号时序和上行合包。
+### 本地传输测试
+
+在含历史提交的仓库根目录安装开发依赖 `npm install --no-save miniflare@5.20261217.1 ws@8.23.1 yaml@2.9.1`。运行 `node tests/transfer-bench.cjs fc73682 6040f25 working`，或在不含历史的源码包中用 `node tests/transfer-bench.cjs working` 单测当前版本。测试在本地 workerd 和 TCP 回环服务之间收发随机数据，每轮核对完整内容。传输层为本机 WebSocket 和 HTTP 流，gRPC 测试覆盖消息封装，不含公网 HTTP/2 和 TLS。
+
+环境变量 `BENCH_MIB` 设置每个方向的 MiB 数，`BENCH_CHUNK` 设置客户端单次写入字节数，`BENCH_ROUNDS` 设置正式轮数。设置 `BENCH_RAW=1` 可输出原始样本。每组先预热一轮，轮换各版本的运行顺序。汇总取中位数，P95 单独报告。
+
+- `firstMs` 从发送首个应用请求到收到第一个有效响应字节。已剔除协议响应头和客户端到本地入口的建连时间。
+- `downMbps` 从发出下载指令计至接收完整文件，含等待时间。`downloadBodyMbps` 从收到首批正文计时，短文件和本机分块会影响估值。
+- `upMbps` 从客户端开始发送计至目标服务收到并验证全部字节。`ackMs` 单列最后回执的等待时间。
+
+原有逻辑会在部分条件下对两个测速域名直接回复 204。这些响应无法证明目标站下载速度。回环测试不使用它们，也无法反映公网拥塞、丢包、客户端内核或边缘节点线路。
 
 ---
 

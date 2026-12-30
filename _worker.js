@@ -1,4 +1,4 @@
-﻿const Version = '2026-12-28 11:04:00';
+﻿const Version = '2026-12-30 13:54:00';
 import { connect as cloudflareConnect } from 'cloudflare:sockets';
 let 缓存SOCKS5白名单 = null, 调试日志打印 = false;
 let SOCKS5白名单 = ['*tapecontent.net', '*cloudatacdn.com', '*loadshare.org', '*cdn-centaurus.com', 'scholar.google.com'];
@@ -6,7 +6,7 @@ const Pages静态页面 = 'https://edt-pages.github.io', EDT_版本号 = Number(
 ///////////////////////////////////////////////////////全局常量和工具函数///////////////////////////////////////////////
 const WS早期数据最大字节 = 8 * 1024, WS早期数据最大头长度 = Math.ceil(WS早期数据最大字节 * 4 / 3) + 4;
 const 上行合包目标字节 = 20 * 1024, 上行队列最大字节 = 16 * 1024 * 1024, 上行队列最大条目 = 4096;
-const 下行Grain包字节 = 32 * 1024, 下行Grain尾部阈值 = 512, 下行Grain低水位字节 = Math.max(4096, 下行Grain尾部阈值 * 12), 下行Grain最大等待轮次 = 4;
+const 下行Grain包字节 = 32 * 1024, 下行Grain尾部阈值 = 512;
 const TCP并发拨号上限 = 3, 反代并发拨号上限 = 3, TCP并发拨号默认值 = 2, 反代并发拨号默认值 = 1;
 const DNS转发超时毫秒 = 5000, 外部请求默认超时毫秒 = 8000, TCP连接超时毫秒 = 2000;
 const DoH响应最大字节 = 64 * 1024, CIDR响应最大字节 = 256 * 1024, CF用量响应最大字节 = 512 * 1024;
@@ -701,34 +701,9 @@ async function 处理埃克斯HTTP请求(request, yourUUID, 反代上下文 = {}
 
 	// XHTTP 不经过 connectStreams；保留原始 closed 的拒绝状态供调用方检查。
 	观察连接关闭(socket);
-	const 上行Promise = (async () => {
-		if (反代上下文.拨号配置?.直通上行) {
-			return request.body.pipeTo(socket.writable, { signal: abortController.signal });
-		}
-		const 上行合包器 = 创建上行Grain合包流();
-		const 搬运Promise = 上行合包器.readable.pipeTo(socket.writable, { signal: abortController.signal });
-		void 搬运Promise.catch(清理);
-		const 上行reader = request.body.getReader();
-		const 取消上行reader = () => {
-			try { 上行reader.cancel(abortController.signal.reason).catch(() => { }); } catch (e) { }
-		};
-		abortController.signal.addEventListener('abort', 取消上行reader, { once: true });
-		try {
-			try {
-				while (true) {
-					const { done, value } = await 上行reader.read();
-					if (done) break;
-					if (value?.byteLength) await 上行合包器.写入(value);
-				}
-			} finally {
-				abortController.signal.removeEventListener('abort', 取消上行reader);
-				try { 上行reader.releaseLock() } catch (e) { }
-			}
-		} finally {
-			try { await 上行合包器.结束() } catch (e) { }
-		}
-		await 搬运Promise;
-	})();
+	const 上行Promise = 反代上下文.拨号配置?.直通上行
+		? request.body.pipeTo(socket.writable, { signal: abortController.signal })
+		: 泵送XHTTP上行(request.body, socket.writable, abortController.signal);
 
 	const 响应流 = typeof IdentityTransformStream !== 'undefined'
 		? new IdentityTransformStream()
@@ -1087,27 +1062,12 @@ async function 处理gRPC请求(request, yourUUID, 反代上下文 = {}) {
 				send(data) {
 					if (已关闭) return;
 					const chunk = data instanceof Uint8Array ? data : new Uint8Array(data);
-					const lenBytes数组 = [];
-					let remaining = chunk.byteLength >>> 0;
-					while (remaining > 127) {
-						lenBytes数组.push((remaining & 0x7f) | 0x80);
-						remaining >>>= 7;
-					}
-					lenBytes数组.push(remaining);
-					const lenBytes = new Uint8Array(lenBytes数组);
-					const protobufLen = 1 + lenBytes.length + chunk.byteLength;
-					const frame = new Uint8Array(5 + protobufLen);
-					frame[0] = 0;
-					frame[1] = (protobufLen >>> 24) & 0xff;
-					frame[2] = (protobufLen >>> 16) & 0xff;
-					frame[3] = (protobufLen >>> 8) & 0xff;
-					frame[4] = protobufLen & 0xff;
-					frame[5] = 0x0a;
-					frame.set(lenBytes, 6);
-					frame.set(chunk, 6 + lenBytes.length);
+					const frame = 封装gRPC下行帧(chunk);
 					发送队列.push(frame);
 					队列字节数 += frame.byteLength;
-					安排刷新发送队列();
+					// TCP 已在下行发送器中合包。只有独立的 DNS 报文还需要延时聚合。
+					if (isDnsQuery) 安排刷新发送队列();
+					else 刷新发送队列();
 				},
 				close() {
 					if (this.readyState === WebSocket.CLOSED) return;
@@ -1125,12 +1085,7 @@ async function 处理gRPC请求(request, yourUUID, 反代上下文 = {}) {
 					刷新定时器 = null;
 				}
 				if ((!force && 已关闭) || 队列字节数 === 0) return;
-				const out = new Uint8Array(队列字节数);
-				let offset = 0;
-				for (const item of 发送队列) {
-					out.set(item, offset);
-					offset += item.byteLength;
-				}
+				const out = 发送队列.length === 1 ? 发送队列[0] : 拼接字节数据(...发送队列);
 				发送队列 = [];
 				队列字节数 = 0;
 				try {
@@ -1202,16 +1157,12 @@ async function 处理gRPC请求(request, yourUUID, 反代上下文 = {}) {
 				名称: 'gRPC上行'
 			});
 
-			const 写入远端 = async (payload, allowRetry = true) => {
-				return 上行写入队列.写入并等待(payload, allowRetry);
-			};
-
 			let 转发失败 = false;
 			try {
 				const 解析帧 = 创建长度帧解析器(true);
 				while (true) {
 					const { done, value } = await reader.read();
-					if (done) break;
+					if (done || 已关闭) break;
 					if (!value || value.byteLength === 0) continue;
 					for (const grpcPayload of 解析帧(value)) {
 						if (!grpcPayload.byteLength) continue;
@@ -1238,7 +1189,7 @@ async function 处理gRPC请求(request, yourUUID, 反代上下文 = {}) {
 							continue;
 						}
 						if (remoteConnWrapper.socket || remoteConnWrapper.connectingPromise) {
-							if (!(await 写入远端(payload))) throw new Error('Remote socket is not ready');
+							if (!(await 上行写入队列.写入并等待(payload))) throw new Error('Remote socket is not ready');
 						} else {
 							const 首包bytes = 数据转Uint8Array(payload);
 							if (判断是否是木马 === null) 判断是否是木马 = 首包bytes.byteLength >= 58 && 首包bytes[56] === 0x0d && 首包bytes[57] === 0x0a;
@@ -2671,7 +2622,8 @@ function 创建Grain收纳器(容量, 复制合包结果 = false) {
 			}
 			if (end === 头) return { chunk: first.chunk, items };
 
-			const output = (合包缓冲 ||= new Uint8Array(容量));
+			// 异步发送需要独立所有权，直接分配最终长度，省掉二次复制。
+			const output = 复制合包结果 ? new Uint8Array(totalBytes) : (合包缓冲 ||= new Uint8Array(容量));
 			output.set(first.chunk, 0);
 			let offset = first.chunk.byteLength;
 			while (头 < end) {
@@ -2683,91 +2635,99 @@ function 创建Grain收纳器(容量, 复制合包结果 = false) {
 				offset += next.chunk.byteLength;
 			}
 			压缩();
-			const bundled = output.subarray(0, totalBytes);
-			return { chunk: 复制合包结果 ? bundled.slice() : bundled, items };
+			return { chunk: 复制合包结果 ? output : output.subarray(0, totalBytes), items };
 		}
 	};
 }
 
-function 创建上行Grain合包流(目标字节 = 上行合包目标字节) {
-	const identity = typeof IdentityTransformStream !== 'undefined'
-		? new IdentityTransformStream()
-		: new TransformStream();
-	const writer = identity.writable.getWriter();
-	const 缓冲 = new Uint8Array(目标字节);
-	let 缓冲长度 = 0;
-	let 定时器 = null;
-	let 在途写 = null;
-	let 冲刷链 = Promise.resolve();
-
-	const 清理定时器 = () => {
-		if (定时器) {
-			clearTimeout(定时器);
-			定时器 = null;
-		}
+// 小块只保留一批，大块直接写给 TCP。定时冲刷与主循环共享一个未完成写操作。
+async function 泵送XHTTP上行(readable, writable, signal, 目标字节 = 上行合包目标字节) {
+	const reader = readable.getReader();
+	let writer, timer = null, pending = null, failure = null;
+	let first = true, total = 0, bulkBytes = 0, windowStart = Date.now();
+	const parts = [];
+	const clearTimer = () => {
+		if (timer !== null) clearTimeout(timer);
+		timer = null;
 	};
-
-	const 串行写 = async (chunk) => {
-		if (在途写) await 在途写;
-		在途写 = writer.write(chunk);
-		try { await 在途写 } finally { 在途写 = null; }
+	const stop = error => {
+		if (failure) return;
+		failure = error || new Error('upload aborted');
+		clearTimer();
+		try { reader.cancel(failure).catch(() => {}); } catch {}
+		try { writer?.abort(failure).catch(() => {}); } catch {}
 	};
-
-	const 冲刷 = async () => {
-		if (缓冲长度) {
-			const chunk = 缓冲.slice(0, 缓冲长度);
-			缓冲长度 = 0;
-			await 串行写(chunk);
-		}
-	};
-
-	const 排队冲刷 = () => {
-		冲刷链 = 冲刷链.then(() => 冲刷()).catch(() => { });
-	};
-
-	const 启动定时器 = () => {
-		if (定时器) return;
-		定时器 = setTimeout(() => {
-			定时器 = null;
-			排队冲刷();
-		}, 1);
-	};
-
-	return {
-		readable: identity.readable,
-		写入: async (chunk) => {
-			const data = 数据转Uint8Array(chunk);
-			if (!data.byteLength) return;
-			if (data.byteLength >= 目标字节) {
-				清理定时器();
-				if (缓冲长度) await 冲刷();
-				await 串行写(data);
-				return;
-			}
-			if (缓冲长度 + data.byteLength >= 目标字节) {
-				const output = new Uint8Array(缓冲长度 + data.byteLength);
-				output.set(缓冲.subarray(0, 缓冲长度), 0);
-				output.set(data, 缓冲长度);
-				缓冲长度 = 0;
-				清理定时器();
-				await 串行写(output);
-			} else {
-				缓冲.set(data, 缓冲长度);
-				缓冲长度 += data.byteLength;
-				启动定时器();
-			}
-		},
-		结束: async () => {
-			清理定时器();
-			try {
-				await 冲刷链;
-				await 冲刷();
-				await writer.close();
-			} finally {
-				try { writer.releaseLock() } catch (e) { }
+	const onAbort = () => stop(signal.reason);
+	const flush = () => {
+		clearTimer();
+		if (!total) return;
+		let output = parts[0];
+		if (parts.length > 1) {
+			output = new Uint8Array(total);
+			let offset = 0;
+			for (const part of parts) {
+				output.set(part, offset);
+				offset += part.byteLength;
 			}
 		}
+		total = 0;
+		parts.length = 0;
+		return writer.write(output);
 	};
+	try {
+		writer = writable.getWriter();
+		signal.addEventListener('abort', onAbort, { once: true });
+		if (signal.aborted) throw signal.reason;
+		for (;;) {
+			const { value, done } = await reader.read();
+			if (pending) { await pending; pending = null; }
+			if (failure) throw failure;
+			if (done) break;
+			if (!value?.byteLength) continue;
+			const bytes = 数据转Uint8Array(value);
+			const now = Date.now();
+			if (now - windowStart >= 250) {
+				windowStart = now;
+				bulkBytes = 0;
+			}
+			bulkBytes += bytes.byteLength;
+			if (first || bytes.byteLength >= 目标字节 || bulkBytes >= 65536) {
+				first = false;
+				if (total) await flush();
+				await writer.write(bytes);
+				// 持续的大块上传交给原生管道。已读数据写完后才能移交锁。
+				if (bulkBytes >= 65536) {
+					if (failure) throw failure;
+					signal.removeEventListener('abort', onAbort);
+					reader.releaseLock();
+					writer.releaseLock();
+					return readable.pipeTo(writable, {signal});
+				}
+				continue;
+			}
+			parts.push(bytes);
+			total += bytes.byteLength;
+			if (total >= 目标字节 || parts.length >= 64) {
+				await flush();
+			} else if (timer === null) {
+				timer = setTimeout(() => {
+					timer = null;
+					try { pending = flush()?.catch(stop); } catch (err) { stop(err); }
+				}, 1);
+			}
+		}
+		if (total) await flush();
+		if (failure) throw failure;
+		await writer.close();
+	} catch (err) {
+		stop(err);
+		throw failure;
+	} finally {
+		clearTimer();
+		signal.removeEventListener('abort', onAbort);
+		try { reader.releaseLock(); } catch {}
+		try { writer?.releaseLock(); } catch {}
+	}
 }
 
 function 创建上行写入队列({ 获取写入器, 获取连接任务 = null, 释放写入器, 重试连接, 关闭连接, 名称 = '上行队列' }) {
@@ -2914,6 +2874,27 @@ function 创建上行写入队列({ 获取写入器, 获取连接任务 = null, 
 	};
 }
 
+function 封装gRPC下行帧(chunk) {
+	const length = chunk.byteLength;
+	let width = 1;
+	for (let n = length; n > 127; n >>>= 7) width++;
+	const protobufLen = 1 + width + length;
+	const frame = new Uint8Array(5 + protobufLen);
+	frame[1] = protobufLen >>> 24;
+	frame[2] = protobufLen >>> 16;
+	frame[3] = protobufLen >>> 8;
+	frame[4] = protobufLen;
+	frame[5] = 0x0a;
+	let n = length, offset = 6;
+	while (n > 127) {
+		frame[offset++] = (n & 127) | 128;
+		n >>>= 7;
+	}
+	frame[offset++] = n;
+	frame.set(chunk, offset);
+	return frame;
+}
+
 function 创建下行Grain发送器(webSocket, headerData = null, isActive = null) {
 	const packetCap = 下行Grain包字节;
 	const tailBytes = 下行Grain尾部阈值;
@@ -2925,9 +2906,6 @@ function 创建下行Grain发送器(webSocket, headerData = null, isActive = nul
 		return value;
 	};
 	let flushTimer = null;
-	let generation = 0;
-	let scheduledGeneration = 0;
-	let waitRounds = 0;
 	let flushPromise = null;
 	let directSendPromise = null;
 	let 强制排空 = false;
@@ -2985,9 +2963,9 @@ function 创建下行Grain发送器(webSocket, headerData = null, isActive = nul
 
 	const flush = async () => {
 		while (flushPromise) await flushPromise;
-		if (flushTimer) clearTimeout(flushTimer);
+		if (flushTimer !== null) clearTimeout(flushTimer);
 		flushTimer = null;
-		waitRounds = 0;
+		if (grain.为空) return;
 		if (!当前发送器有效()) {
 			grain.清空();
 			return;
@@ -3015,33 +2993,16 @@ function 创建下行Grain发送器(webSocket, headerData = null, isActive = nul
 			grain.清空();
 			return;
 		}
-		if (grain.为空 || flushTimer) return;
-		if (grain.字节数 >= packetCap || packetCap - grain.字节数 < tailBytes) {
-			flush().catch(关闭活动连接);
-			return;
-		}
+		// 从队首开始计时，不因小包或后续分片重复延迟。
+		if (grain.为空 || flushTimer !== null) return;
 		flushTimer = setTimeout(() => {
 			flushTimer = null;
-			if (!当前发送器有效()) {
-				grain.清空();
-				return;
-			}
-			if (grain.为空) return;
-			if (grain.字节数 >= packetCap || packetCap - grain.字节数 < tailBytes) {
-				flush().catch(关闭活动连接);
-				return;
-			}
-			if (waitRounds < 下行Grain最大等待轮次 && (generation !== scheduledGeneration || grain.字节数 < 下行Grain低水位字节)) {
-				waitRounds++;
-				scheduledGeneration = generation;
-				scheduleFlush();
-				return;
-			}
 			flush().catch(关闭活动连接);
 		}, 1);
 	};
 
 	return {
+		get 有待发数据() { return !grain.为空 || flushPromise !== null; },
 		async 直接发送(data) {
 			if (停止已开始 || !当前发送器有效()) return;
 			活动直发数++;
@@ -3081,7 +3042,6 @@ function 创建下行Grain发送器(webSocket, headerData = null, isActive = nul
 					}
 					grain.收纳({ chunk: offset || copyBytes !== totalBytes ? chunk.subarray(offset, offset + copyBytes) : chunk });
 					offset += copyBytes;
-					generation++;
 					if (grain.字节数 >= packetCap || packetCap - grain.字节数 < tailBytes) await flush();
 					else scheduleFlush();
 				}
@@ -3128,36 +3088,26 @@ async function connectStreams(remoteSocket, webSocket, headerData, retryFunc, is
 	catch (e) { reader = remoteSocket.readable.getReader() }
 
 	try {
-		if (!useBYOB) {
-			while (true) {
-				const { done, value } = await reader.read();
-				if (!当前连接仍有效()) break;
-				if (done) break;
-				if (!value || value.byteLength === 0) continue;
-				hasData = true;
-				if (value.byteLength >= 下行Grain包字节) {
-					await 下行发送器.flush();
-					await 下行发送器.直接发送(value);
-				} else {
-					await 下行发送器.发送(value);
-				}
-			}
-		} else {
-			let readBuffer = new ArrayBuffer(BYOB单次读取上限);
-			while (true) {
-				const { done, value } = await reader.read(new Uint8Array(readBuffer, 0, BYOB单次读取上限));
-				if (!当前连接仍有效()) break;
-				if (done) break;
-				if (!value || value.byteLength === 0) continue;
-				hasData = true;
-				if (value.byteLength >= 下行Grain包字节) {
-					await 下行发送器.flush();
-					await 下行发送器.直接发送(value);
-					readBuffer = new ArrayBuffer(BYOB单次读取上限);
-				} else {
-					await 下行发送器.发送(value.slice());
-					readBuffer = value.buffer.byteLength >= BYOB单次读取上限 ? value.buffer : new ArrayBuffer(BYOB单次读取上限);
-				}
+		let readBuffer = useBYOB ? new ArrayBuffer(BYOB单次读取上限) : null;
+		let lastRead = 0;
+		for (;;) {
+			const { done, value } = useBYOB
+				? await reader.read(new Uint8Array(readBuffer, 0, BYOB单次读取上限))
+				: await reader.read();
+			if (!当前连接仍有效() || done) break;
+			if (!value?.byteLength) continue;
+			// 首块和空闲后的新一轮响应直接送出。只有连续到达的小包需要聚合。
+			const now = Date.now();
+			const direct = !hasData || value.byteLength >= 下行Grain包字节 || now - lastRead >= 2;
+			lastRead = now;
+			hasData = true;
+			if (direct) {
+				if (下行发送器.有待发数据) await 下行发送器.flush();
+				await 下行发送器.直接发送(value);
+				if (useBYOB) readBuffer = new ArrayBuffer(BYOB单次读取上限);
+			} else {
+				await 下行发送器.发送(useBYOB ? value.slice() : value);
+				if (useBYOB) readBuffer = value.buffer.byteLength >= BYOB单次读取上限 ? value.buffer : new ArrayBuffer(BYOB单次读取上限);
 			}
 		}
 		if (当前连接仍有效()) await 下行发送器.flush();

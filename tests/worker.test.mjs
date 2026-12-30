@@ -8,11 +8,79 @@ const src = readFileSync(new URL('../_worker.js', import.meta.url), 'utf8')
 	.replace("import { connect as cloudflareConnect } from 'cloudflare:sockets';", '');
 const id = '01234567-89ab-4cde-8012-3456789abcde';
 const load = new Function('fetch', 'crypto', src.replace('export default {', 'const worker = {') +
-	'\nreturn {worker, MD5MD5, 创建长度帧解析器, forwardataudp, 转发木马UDP数据, DNS长度帧, 读取KV短缓存, 失效KV短缓存, 读取限制响应字节, isSpeedTestSite, forwardataTCP, 请求优选API, 获取传输协议配置, TlsClient, 创建SSTP读取器, 创建请求TCP连接器, httpConnect};');
+	'\nreturn {worker, MD5MD5, 创建长度帧解析器, forwardataudp, 转发木马UDP数据, DNS长度帧, 读取KV短缓存, 失效KV短缓存, 读取限制响应字节, isSpeedTestSite, forwardataTCP, 请求优选API, 获取传输协议配置, TlsClient, 创建SSTP读取器, 创建请求TCP连接器, httpConnect, 泵送XHTTP上行, 封装gRPC下行帧, connectStreams};');
 const runtime = (fetch = async () => {throw Error('offline')}) => load(fetch, {
 	subtle: {digest: async (alg, data) => Uint8Array.from(createHash(alg).update(data).digest()).buffer}
 });
 const w = runtime();
+test('gRPC varint boundaries: frame length exactly matches bytes',()=>{
+	for (const n of [0,1,127,128,16383,16384,32768,65536]) {
+		const bytes=new Uint8Array(n).fill(173);
+		const packet=w.封装gRPC下行帧(bytes);
+		assert.equal(new DataView(packet.buffer).getUint32(1),packet.length-5);
+		assert.equal(packet[5],10);
+		let at=6,length=0,shift=0;
+		do {
+			length+=(packet[at]&127)*2**shift;
+			shift+=7;
+		} while(packet[at++]&128);
+		assert.equal(length,n);
+		assert.deepEqual(packet.subarray(at),bytes);
+	}
+});
+test('XHTTP upload preserves order at bulk handoff, including a pending short block',{timeout:2000},async()=>{
+	const sizes=[2,3,4096,18000,8,20000,17,40000,19,77777];
+	const parts=sizes.map((n,i)=>new Uint8Array(n).fill(i+1));
+	const result=[];
+	let handedOff=0, closed=0;
+	const source=new ReadableStream({start(c){for(const chunk of parts)c.enqueue(chunk);c.close()}});
+	const pipe=source.pipeTo.bind(source);
+	source.pipeTo=(dest,opts)=>{handedOff++;assert.equal(source.locked,false);assert.equal(dest.locked,false);return pipe(dest,opts)};
+	const dest=new WritableStream({async write(b){await Promise.resolve();result.push(b)},close(){closed++}});
+	await w.泵送XHTTP上行(source,dest,new AbortController().signal);
+	assert.equal(handedOff,1);
+	assert.equal(closed,1);
+	assert.deepEqual(Buffer.concat(result),Buffer.concat(parts));
+});
+test('XHTTP timer flush runs while waiting for input, errors release both locks',{timeout:1500},async()=>{
+	const reset=Error('write failed');
+	const controller=new AbortController();
+	let cancelled=false;
+	const source=new ReadableStream({start(c){c.enqueue(Uint8Array.of(1));c.enqueue(Uint8Array.of(2))},cancel(){cancelled=true}});
+	const dest=new WritableStream({write(b){if(b[0]===2)throw reset}});
+	await assert.rejects(w.泵送XHTTP上行(source,dest,controller.signal),/write failed/);
+	assert.equal(cancelled,true);
+	assert.equal(source.locked,false);
+	assert.equal(dest.locked,false);
+});
+test('XHTTP cancellation does not flush stale bytes, including after stream handoff',{timeout:1500},async()=>{
+	for(const size of [10,65536]){
+		const ctl=new AbortController();
+		let cancelled=false, aborted=false;
+		const source=new ReadableStream({start(c){c.enqueue(new Uint8Array(size))},cancel(){cancelled=true}});
+		const dest=new WritableStream({write(){setImmediate(()=>ctl.abort(Error('cancelled')))},abort(){aborted=true}});
+		await assert.rejects(w.泵送XHTTP上行(source,dest,ctl.signal),/cancelled/);
+		assert.ok(cancelled && aborted);
+		assert.equal(source.locked||dest.locked,false);
+	}
+});
+test('downlink delivers small first reply before any timer, preserving buffered order on EOF',{timeout:1500},async()=>{
+	let source;
+	const chunks=[];
+	const readable=new ReadableStream({start(c){source=c}});
+	const ws={readyState:1,send(b){chunks.push(b)},close(){this.readyState=3}};
+	const drain=w.connectStreams({readable,close(){}},ws,Uint8Array.of(0,0));
+	source.enqueue(Uint8Array.of(1));
+	for(let i=0;i<8&&!chunks.length;i++)await Promise.resolve();
+	assert.deepEqual(chunks,[Uint8Array.of(0,0,1)]);
+	source.enqueue(Uint8Array.of(2));
+	source.enqueue(Uint8Array.of(3));
+	source.enqueue(new Uint8Array(65536).fill(4));
+	source.enqueue(Uint8Array.of(5));
+	source.close();
+	await drain;
+	assert.deepEqual(Buffer.concat(chunks),Buffer.concat([Buffer.of(0,0,1,2,3),Buffer.alloc(65536,4),Buffer.of(5)]));
+});
 test('HTTP CONNECT authority and Host use a single IPv6 bracket pair',async()=>{
 	for(const host of ['2001:db8::1','[2001:db8::1]']){
 		let sent='';
