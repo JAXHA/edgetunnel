@@ -1,7 +1,7 @@
-﻿const Version = '2026-12-30 13:54:00';
+﻿const Version = '2026-12-31 14:10:00';
 import { connect as cloudflareConnect } from 'cloudflare:sockets';
-let 缓存SOCKS5白名单 = null, 调试日志打印 = false;
-let SOCKS5白名单 = ['*tapecontent.net', '*cloudatacdn.com', '*loadshare.org', '*cdn-centaurus.com', 'scholar.google.com'];
+let 调试日志打印 = false;
+const SOCKS5白名单 = ['*tapecontent.net', '*cloudatacdn.com', '*loadshare.org', '*cdn-centaurus.com', 'scholar.google.com'];
 const Pages静态页面 = 'https://edt-pages.github.io', EDT_版本号 = Number(String(Version).replace(/\D+/g, ''));
 ///////////////////////////////////////////////////////全局常量和工具函数///////////////////////////////////////////////
 const WS早期数据最大字节 = 8 * 1024, WS早期数据最大头长度 = Math.ceil(WS早期数据最大字节 * 4 / 3) + 4;
@@ -12,7 +12,7 @@ const DNS转发超时毫秒 = 5000, 外部请求默认超时毫秒 = 8000, TCP�
 const DoH响应最大字节 = 64 * 1024, CIDR响应最大字节 = 256 * 1024, CF用量响应最大字节 = 512 * 1024;
 const 订阅转换响应最大字节 = 4 * 1024 * 1024, 外部订阅响应最大字节 = 2 * 1024 * 1024;
 const 原始DNSDoH服务 = 'https://cloudflare-dns.com/dns-query';
-let CF使用量缓存 = { key: '', data: null, expiresAt: 0, pending: null };
+const CF使用量缓存 = new WeakMap();
 const CIDR内容缓存 = new Map();
 const KV原始内容缓存 = new WeakMap();
 ///////////////////////////////////////////////////////查杀特征码///////////////////////////////////////////////
@@ -43,8 +43,7 @@ export default {
 		const 固定UUID = envUUID && uuidRegex.test(envUUID);
 		const userIDMD5 = 固定UUID ? null : await MD5MD5(管理员密码 + 加密秘钥);
 		const userID = 固定UUID ? envUUID.toLowerCase() : [userIDMD5.slice(0, 8), userIDMD5.slice(8, 12), '4' + userIDMD5.slice(13, 16), '8' + userIDMD5.slice(17, 20), userIDMD5.slice(20)].join('-');
-		const hosts = env.HOST ? (await 整理成数组(env.HOST)).map(h => h.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0]) : [url.hostname];
-		const host = hosts[0];
+		const host = url.hostname.toLowerCase().replace(/\.$/, '');
 		const 访问路径 = url.pathname.slice(1).toLowerCase();
 		调试日志打印 = ['1', 'true'].includes(env.DEBUG) || 调试日志打印;
 		const 当前预加载竞速拨号 = ['1', 'true'].includes(env.PRELOAD_RACE_DIAL);
@@ -63,14 +62,11 @@ export default {
 		const 创建反代上下文 = async () => {
 			const 反代上下文 = await 反代参数获取(url, userID, 默认反代IP, 默认反代兜底);
 			反代上下文.拨号配置 = 当前拨号配置;
+			反代上下文.白名单 = await 项目白名单(env);
 			return 反代上下文;
 		};
 		const 访问IP = request.headers.get('CF-Connecting-IP') || request.headers.get('True-Client-IP') || request.headers.get('X-Real-IP') || request.headers.get('X-Forwarded-For') || request.headers.get('Fly-Client-IP') || request.headers.get('X-Appengine-Remote-Addr') || request.headers.get('X-Cluster-Client-IP') || '未知IP';
 		const [本机标识头, 本机标识键] = 获取本机标识(userID);
-		if (缓存SOCKS5白名单 === null) {
-			if (env.GO2SOCKS5) SOCKS5白名单 = [...new Set(SOCKS5白名单.concat(await 整理成数组(env.GO2SOCKS5)))];
-			缓存SOCKS5白名单 = SOCKS5白名单;
-		} else SOCKS5白名单 = 缓存SOCKS5白名单;
 
 		if (访问路径 === 'api/v1/session' || 访问路径 === 'api/v1/ws' ||
 			(url.pathname === '/' && url.searchParams.has('bridge') && (request.method === 'GET' || request.method === 'HEAD'))) {
@@ -132,6 +128,7 @@ export default {
 					const authCookie = cookies.split(';').find(c => c.trim().startsWith('auth='))?.split('=')[1];
 					// 没有cookie或cookie错误，跳转到/login页面
 					if (!authCookie || authCookie !== await MD5MD5(UA + 加密秘钥 + 管理员密码)) return new Response('重定向中...', { status: 302, headers: { 'Location': '/login' } });
+					env = 绑定项目配置(env, host, userID);
 					if (访问路径 === 'admin/log.json') {// 读取日志内容
 						const 读取日志内容 = await env.KV.get('log.json') || '[]';
 						return new Response(读取日志内容, { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
@@ -228,7 +225,7 @@ export default {
 						return new Response(JSON.stringify(检测代理响应, null, 2), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 					}
 
-					config_JSON = await 读取config_JSON(env, host, userID, UA);
+					if (访问路径 !== 'admin/init') config_JSON = await 读取config_JSON(env, host, userID, UA);
 
 					if (访问路径 === 'admin/init') {// 重置配置为默认值
 						try {
@@ -247,9 +244,21 @@ export default {
 								// 验证配置完整性
 								if (!newConfig.UUID || !newConfig.HOST) return new Response(JSON.stringify({ error: '配置不完整' }), { status: 400, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 
-								// 保存到 KV
-								await env.KV.put('config.json', JSON.stringify(newConfig, null, 2));
-								失效KV短缓存(env.KV, 'config.json');
+								if (String(newConfig.HOST).toLowerCase().replace(/\.$/, '') !== host || String(newConfig.UUID).toLowerCase() !== userID) {
+									return Response.json({error:'项目或域名已切换，请刷新后台后再保存'}, {status:409});
+								}
+								let names;
+								try { names = 规范域名列表(newConfig.HOSTS, true); }
+								catch { return Response.json({error:'请检查域名列表格式'}, { status:400 }); }
+								// 不把当前访问域名作为手动配置固定下来。
+								newConfig.HOST = host;
+								// 面板会回传所有字段。保存其他选项时，不能把环境变量的临时覆盖写回 KV。
+								if (JSON.stringify(names) === JSON.stringify(config_JSON.HOSTS)) names = config_JSON[项目原始域名];
+								const manual = String(env.HOST_MODE || '').trim().toLowerCase() === 'manual';
+								newConfig.HOSTS = names.length > 1 || (manual && names[0] && names[0] !== host) ? names : [];
+								const text = JSON.stringify(newConfig, null, 2);
+								await env.KV.put('config.json', text);
+								写入KV短缓存(env.KV, 'config.json', text);
 								ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Save_Config', config_JSON));
 								return new Response(JSON.stringify({ success: true, message: '配置已保存' }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 							} catch (error) {
@@ -277,6 +286,7 @@ export default {
 								// 保存到 KV
 								await env.KV.put('cf.json', JSON.stringify(CF_JSON, null, 2));
 								失效KV短缓存(env.KV, 'cf.json');
+								CF使用量缓存.delete(env.KV);
 								ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Save_Config', config_JSON));
 								return new Response(JSON.stringify({ success: true, message: '配置已保存' }), { status: 200, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 							} catch (error) {
@@ -314,7 +324,7 @@ export default {
 							}
 						} else return new Response(JSON.stringify({ error: '不支持的POST请求路径' }), { status: 404, headers: { 'Content-Type': 'application/json;charset=utf-8' } });
 					} else if (访问路径 === 'admin/config.json') {// 处理 admin/config.json 请求，返回JSON
-						return new Response(JSON.stringify(config_JSON, null, 2), { status: 200, headers: { 'Content-Type': 'application/json' } });
+						return new Response(JSON.stringify(config_JSON, null, 2), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } });
 					} else if (区分大小写访问路径 === 'admin/ADD.txt') {// 处理 admin/ADD.txt 请求，返回本地优选IP
 						let 本地优选IP = await 读取KV短缓存(env.KV, 'ADD.txt') || 'null';
 						if (本地优选IP == 'null') 本地优选IP = (await 生成随机IP(request, config_JSON.优选订阅生成.本地IP库.随机数量, config_JSON.优选订阅生成.本地IP库.指定端口))[1];
@@ -341,6 +351,7 @@ export default {
 					]);
 					const 订阅转换后端请求订阅 = 请求TOKEN === 今日订阅转换后端专属TOKEN || 请求TOKEN === 昨日订阅转换后端专属TOKEN;
 					if (用户客户端请求订阅 || 订阅转换后端请求订阅 || 作为优选订阅生成器) {
+						env = 绑定项目配置(env, host, userID);
 						config_JSON = await 读取config_JSON(env, host, userID, UA);
 						if (作为优选订阅生成器) ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Get_Best_SUB', config_JSON, false));
 						else ctx.waitUntil(请求日志记录(env, request, 访问IP, 'Get_SUB', config_JSON));
@@ -503,13 +514,16 @@ export default {
 							}
 						}
 
-						if (!原生Clash请求 && !ua.includes('subconverter') && 用户客户端请求订阅) {
+						const 还原项目节点 = !原生Clash请求 && !ua.includes('subconverter') && 用户客户端请求订阅;
+						const 同步WS域名 = 还原项目节点 && 订阅类型 === 'clash' && String(协议类型).toLowerCase() === 'vless' && 获取传输协议配置(config_JSON).type === 'ws';
+						if (还原项目节点) {
 							const 打乱后HOSTS = [...config_JSON.HOSTS].sort(() => Math.random() - 0.5);
 							let 替换域名计数 = 0, 当前随机HOST = null;
 							订阅内容 = 订阅内容
 								.replace(/00000000-0000-4000-8000-000000000000/g, config_JSON.UUID)
 								.replace(/MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAw/g, btoa(config_JSON.UUID))
 								.replace(/example\.com/g, () => {
+									if (同步WS域名) return 'example.com'; // 在单个节点内同步两个字段，避免误改地址、备注和规则。
 									if (替换域名计数 % 2 === 0) {
 										const 原始host = 打乱后HOSTS[Math.floor(替换域名计数 / 2) % 打乱后HOSTS.length];
 										当前随机HOST = 替换星号为随机字符(原始host);
@@ -525,7 +539,7 @@ export default {
 							订阅内容 = await Singbox订阅配置文件热补丁(订阅内容, config_JSON);
 							responseHeaders["content-type"] = 'application/json; charset=utf-8';
 						} else if (订阅类型 === 'clash') {
-							订阅内容 = Clash订阅配置文件热补丁(订阅内容, config_JSON);
+							订阅内容 = Clash订阅配置文件热补丁(订阅内容, config_JSON, 同步WS域名);
 							responseHeaders["content-type"] = 'application/x-yaml; charset=utf-8';
 						}
 						return new Response(订阅内容, { status: 200, headers: responseHeaders });
@@ -2432,7 +2446,7 @@ async function forwardataTCP(host, portNum, rawData, ws, respHeader, remoteConnW
 	}
 	remoteConnWrapper.retryConnect = async () => connecttoPry(!已通过代理发送首包);
 
-	if (ctx代理类型 && (ctx代理全局 || SOCKS5白名单.some(p => new RegExp(`^${p.replace(/\*/g, '.*')}$`, 'i').test(host)))) {
+	if (ctx代理类型 && (ctx代理全局 || (反代上下文.白名单 || SOCKS5白名单).some(p => new RegExp(`^${p.replace(/\*/g, '.*')}$`, 'i').test(host)))) {
 		log(`[TCP转发] 启用 SOCKS5/HTTP/HTTPS/TURN/SSTP 全局代理`);
 		try {
 			await connecttoPry();
@@ -4152,6 +4166,81 @@ async function withTimeout(promise, timeoutMs, message) {
 	}
 }
 
+// 订阅域名和项目归属分开计算，绝不从节点列表、转发头或查询参数推断项目。
+function 规范域名列表(input, strict = false) {
+	const hosts = new Set();
+	for (const item of Array.isArray(input) ? input : [input]) {
+		if (item == null || item === '') continue;
+		if (typeof item !== 'string') {
+			if (strict) throw new TypeError('域名必须为字符串');
+			continue;
+		}
+		for (const entry of item.split(/[,，\s]+/)) {
+			if (!entry) continue;
+			try {
+				const value = entry.replace(/^https?:\/\//i, '');
+				if (/[\\@?#%]/.test(value) || value.startsWith('/')) throw new TypeError();
+				const name = new URL('https://' + value).hostname.toLowerCase().replace(/\.$/, '');
+				if (!name || name.length > 253 || !name.split('.').every(label =>
+					/^[a-z0-9*](?:[a-z0-9*-]{0,61}[a-z0-9*])?$/.test(label))) throw new TypeError();
+				hosts.add(name);
+			} catch {
+				if (strict) throw new TypeError('域名格式无效');
+			}
+		}
+	}
+	return [...hosts];
+}
+
+const 项目原始域名 = Symbol('项目原始域名');
+function 选择项目域名(env, hostname, stored) {
+	const mode = String(env.HOST_MODE || '').trim().toLowerCase();
+	if (mode !== 'auto') {
+		// 旧版首次访问会自动写入单个域名，无法据此认定用户手动指定了它。
+		for (const names of [规范域名列表(env.HOST), stored]) {
+			if (names.length > 1 || (mode === 'manual' && names.length)) return names;
+		}
+	}
+	return [hostname];
+}
+
+const 项目存储表 = new WeakMap();
+function 绑定项目配置(env, hostname, userID) {
+	const kv = env.KV;
+	const project = String(env.PROJECT_ID || '').trim();
+	const scope = project ? 'id:' + encodeURIComponent(project) : 'host:' + hostname;
+	const prefix = 'edt:v1:' + scope + ':';
+	let table = 项目存储表.get(kv);
+	if (!table) 项目存储表.set(kv, table = new Map());
+	// 区分同一绑定下的项目，也不向身份变更后的请求复用旧缓存。
+	const cacheKey = prefix + userID;
+	let scoped = table.get(cacheKey);
+	if (!scoped) {
+		scoped = {
+			async get(key) {
+				const value = await kv.get(prefix + key);
+				if (value != null || project || key !== 'config.json') return value;
+				// 只读兼容有明确归属的旧配置。全局凭据、日志和地址库没有归属标识。
+				const legacy = await kv.get('config.json');
+				if (!legacy) return null;
+				let config;
+				try { config = JSON.parse(legacy); } catch { return null; }
+				if (String(config?.HOST || '').toLowerCase().replace(/\.$/, '') !== hostname ||
+					String(config?.UUID || '').toLowerCase() !== userID) return null;
+				return legacy;
+			},
+			put(key, value) { return kv.put(prefix + key, value); }
+		};
+		if (table.size >= 64) table.delete(table.keys().next().value);
+		table.set(cacheKey, scoped);
+	}
+	return Object.create(env, { KV: { value: scoped } });
+}
+
+async function 项目白名单(env) {
+	return env.GO2SOCKS5 ? [...new Set([...SOCKS5白名单, ...await 整理成数组(env.GO2SOCKS5)])] : [...SOCKS5白名单];
+}
+
 function 获取KV缓存(KV) {
 	if (!KV原始内容缓存.has(KV)) KV原始内容缓存.set(KV, new Map());
 	return KV原始内容缓存.get(KV);
@@ -5098,10 +5187,21 @@ function log(...args) {
 	if (调试日志打印) console.log(...args);
 }
 
-function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON = {}) {
+function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON = {}, 同步WS域名 = false) {
 	const uuid = config_JSON?.UUID || null;
 	const ECH启用 = Boolean(config_JSON?.ECH);
 	const HOSTS = Array.isArray(config_JSON?.HOSTS) ? [...config_JSON.HOSTS] : [];
+	// 独立快照，后面补入 DNS 策略的 ECH SNI 不可作为节点主机。
+	const 节点域名 = HOSTS.length ? [...HOSTS] : [config_JSON.HOST];
+	let wsIndex = 0;
+	function 修正项目WS节点(text) {
+		if (!同步WS域名 || !uuid) return text;
+		const id = text.match(/(?:^|[,{])\s*uuid:\s*["']?([0-9a-f-]{36})["']?(?=\s*(?:[,}#]|$))/mi)?.[1];
+		if (id?.toLowerCase() !== uuid.toLowerCase() || !/(?:^|[,{])\s*network:\s*["']?ws["']?(?=\s*(?:[,}#]|$))/mi.test(text)) return text;
+		const name = 替换星号为随机字符(节点域名[wsIndex++ % 节点域名.length]);
+		return text.replace(/((?:^|[,{])[ \t]*(?:servername|Host):[ \t]*)(?:"[^"\n]*"|'[^'\n]*'|[^,}\s#]+)/gmi,
+			(_, field) => field + JSON.stringify(name));
+	}
 	const ECH_SNI = config_JSON?.ECHConfig?.SNI || null;
 	const ECH_DNS = config_JSON?.ECHConfig?.DNS;
 	const 需要处理ECH = Boolean(uuid && ECH启用);
@@ -5252,7 +5352,7 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 		clash_yaml = 插入NameserverPolicy(clash_yaml, hostsEntries);
 	}
 
-	if (!需要处理ECH && !需要处理gRPC) return clash_yaml;
+	if (!同步WS域名 && !需要处理ECH && !需要处理gRPC) return clash_yaml;
 
 	const lines = clash_yaml.split('\n');
 	const processedLines = [];
@@ -5270,6 +5370,7 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 				fullNode += '\n' + lines[i];
 				braceCount += (lines[i].match(/\{/g) || []).length - (lines[i].match(/\}/g) || []).length;
 			}
+			if (同步WS域名) fullNode = 修正项目WS节点(fullNode);
 			if (需要处理gRPC) fullNode = 添加Flow格式gRPCUserAgent(fullNode);
 			if (需要处理ECH && 获取凭据值(fullNode, true) === uuid.trim()) {
 				fullNode = fullNode.replace(/\}(\s*)$/, `, ech-opts: {enable: true${ECH_SNI ? `, query-server-name: ${ECH_SNI}` : ''}}}$1`);
@@ -5300,6 +5401,7 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 				i++;
 			}
 			let nodeText = nodeLines.join('\n');
+			if (同步WS域名) nodeLines = 修正项目WS节点(nodeText).split('\n');
 			if (需要处理gRPC && 匹配到gRPC网络(nodeText)) {
 				nodeLines = 添加Block格式gRPCUserAgent(nodeLines, topLevelIndent);
 				nodeText = nodeLines.join('\n');
@@ -5979,7 +6081,7 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 				启用: null,
 				全局: false,
 				账号: '',
-				白名单: SOCKS5白名单,
+				白名单: await 项目白名单(env),
 			},
 			路径模板: {
 				[_p]: "proxyip=" + 占位符,
@@ -6026,19 +6128,15 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 		}
 	};
 
-	try {
-		let configJSON = await 读取KV短缓存(env.KV, 'config.json');
-		if (!configJSON || 重置配置 == true) {
-			const 默认配置文本 = JSON.stringify(默认配置JSON, null, 2);
-			await env.KV.put('config.json', 默认配置文本);
-			写入KV短缓存(env.KV, 'config.json', 默认配置文本);
-			config_JSON = 默认配置JSON;
-		} else {
-			config_JSON = JSON.parse(configJSON);
-		}
-	} catch (error) {
-		console.error(`读取config_JSON出错: ${error.message}`);
+	if (重置配置) {
+		const text = JSON.stringify({ ...默认配置JSON, HOSTS: [] }, null, 2);
+		await env.KV.put('config.json', text);
+		写入KV短缓存(env.KV, 'config.json', text);
 		config_JSON = 默认配置JSON;
+	} else {
+		const text = await 读取KV短缓存(env.KV, 'config.json');
+		try { config_JSON = text ? JSON.parse(text) : 默认配置JSON; }
+		catch { config_JSON = 默认配置JSON; }
 	}
 	config_JSON = 合并缺省配置(config_JSON, 默认配置JSON);
 
@@ -6052,8 +6150,8 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 	if (typeof config_JSON.订阅转换配置.EXPAND !== 'boolean') config_JSON.订阅转换配置.EXPAND = true;
 	if (!config_JSON.gRPCUserAgent) config_JSON.gRPCUserAgent = UA;
 	config_JSON.HOST = host;
-	if (!config_JSON.HOSTS) config_JSON.HOSTS = [hostname];
-	if (env.HOST) config_JSON.HOSTS = (await 整理成数组(env.HOST)).map(h => h.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0]);
+	config_JSON[项目原始域名] = 规范域名列表(config_JSON.HOSTS);
+	config_JSON.HOSTS = 选择项目域名(env, hostname, config_JSON[项目原始域名]);
 	config_JSON.UUID = userID;
 	if (!config_JSON.随机路径) config_JSON.随机路径 = false;
 	if (!config_JSON.启用0RTT) config_JSON.启用0RTT = false;
@@ -6122,20 +6220,17 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 	const ECHLINK参数 = config_JSON.ECH ? `&ech=${encodeURIComponent((config_JSON.ECHConfig.SNI ? config_JSON.ECHConfig.SNI + '+' : '') + config_JSON.ECHConfig.DNS)}` : '';
 	const { type: 传输协议, 路径字段名, 域名字段名, ALPN: 链接ALPN } = 获取传输协议配置(config_JSON);
 	const 传输路径参数值 = 获取传输路径参数值(config_JSON, config_JSON.完整节点路径);
+	const 节点主机 = config_JSON.HOSTS[0];
 	config_JSON.LINK = config_JSON.协议类型 === 'ss'
-		? `${config_JSON.协议类型}://${btoa(config_JSON.SS.加密方式 + ':' + userID)}@${host}:${config_JSON.SS.TLS ? '443' : '80'}?${'plu' + 'gin='}${'v' + '2'}${encodeURIComponent(`${'ray' + '-plugin'};mode=websocket;host=${host};path=${((config_JSON.完整节点路径.includes('?') ? config_JSON.完整节点路径.replace('?', '?enc=' + config_JSON.SS.加密方式 + '&') : (config_JSON.完整节点路径 + '?enc=' + config_JSON.SS.加密方式)) + (config_JSON.SS.TLS ? ';tls' : ''))};mux=0`) + ECHLINK参数}#${encodeURIComponent(config_JSON.优选订阅生成.SUBNAME)}`
-		: `${config_JSON.协议类型}://${userID}@${host}:443?security=tls&type=${传输协议 + ECHLINK参数}&${域名字段名}=${host}&fp=${config_JSON.Fingerprint}&sni=${host}&${路径字段名}=${encodeURIComponent(传输路径参数值) + TLS分片参数}&encryption=none&alpn=${encodeURIComponent(链接ALPN)}#${encodeURIComponent(config_JSON.优选订阅生成.SUBNAME)}`;
+		? `${config_JSON.协议类型}://${btoa(config_JSON.SS.加密方式 + ':' + userID)}@${host}:${config_JSON.SS.TLS ? '443' : '80'}?${'plu' + 'gin='}${'v' + '2'}${encodeURIComponent(`${'ray' + '-plugin'};mode=websocket;host=${节点主机};path=${((config_JSON.完整节点路径.includes('?') ? config_JSON.完整节点路径.replace('?', '?enc=' + config_JSON.SS.加密方式 + '&') : (config_JSON.完整节点路径 + '?enc=' + config_JSON.SS.加密方式)) + (config_JSON.SS.TLS ? ';tls' : ''))};mux=0`) + ECHLINK参数}#${encodeURIComponent(config_JSON.优选订阅生成.SUBNAME)}`
+		: `${config_JSON.协议类型}://${userID}@${host}:443?security=tls&type=${传输协议 + ECHLINK参数}&${域名字段名}=${节点主机}&fp=${config_JSON.Fingerprint}&sni=${节点主机}&${路径字段名}=${encodeURIComponent(传输路径参数值) + TLS分片参数}&encryption=none&alpn=${encodeURIComponent(链接ALPN)}#${encodeURIComponent(config_JSON.优选订阅生成.SUBNAME)}`;
 	config_JSON.优选订阅生成.TOKEN = 默认配置JSON.优选订阅生成.TOKEN;
 
 	const 初始化TG_JSON = { BotToken: null, ChatID: null };
 	config_JSON.TG = { 启用: config_JSON.TG.启用 ? config_JSON.TG.启用 : false, ...初始化TG_JSON };
 	try {
 		const TG_TXT = await 读取KV短缓存(env.KV, 'tg.json');
-		if (!TG_TXT) {
-			const 初始化TG文本 = JSON.stringify(初始化TG_JSON, null, 2);
-			await env.KV.put('tg.json', 初始化TG文本);
-			写入KV短缓存(env.KV, 'tg.json', 初始化TG文本);
-		} else {
+		if (TG_TXT) {
 			const TG_JSON = JSON.parse(TG_TXT);
 			config_JSON.TG.ChatID = TG_JSON.ChatID ? TG_JSON.ChatID : null;
 			config_JSON.TG.BotToken = TG_JSON.BotToken ? 掩码敏感信息(TG_JSON.BotToken) : null;
@@ -6148,25 +6243,24 @@ async function 读取config_JSON(env, hostname, userID, UA = "Mozilla/5.0", 重�
 	config_JSON.CF = { ...初始化CF_JSON, Usage: { success: false, pages: 0, workers: 0, total: 0, max: 100000 } };
 	try {
 		const CF_TXT = await 读取KV短缓存(env.KV, 'cf.json');
-		if (!CF_TXT) {
-			const 初始化CF文本 = JSON.stringify(初始化CF_JSON, null, 2);
-			await env.KV.put('cf.json', 初始化CF文本);
-			写入KV短缓存(env.KV, 'cf.json', 初始化CF文本);
-		} else {
+		if (CF_TXT) {
 			const CF_JSON = JSON.parse(CF_TXT);
-			const 获取缓存CF使用量 = async (cacheKey, loader) => {
-				const now = Date.now();
-				if (CF使用量缓存.key === cacheKey && CF使用量缓存.expiresAt > now) return CF使用量缓存.data ?? config_JSON.CF.Usage;
-				if (CF使用量缓存.key === cacheKey && CF使用量缓存.pending) return CF使用量缓存.pending;
-				const pending = Promise.resolve().then(loader).then(data => {
-					CF使用量缓存 = { key: cacheKey, data, expiresAt: Date.now() + 60 * 1000, pending: null };
-					return data;
-				}).catch(error => {
-					CF使用量缓存 = { key: cacheKey, data: null, expiresAt: Date.now() + 10 * 1000, pending: null };
+			const 获取缓存CF使用量 = async (key, loader) => {
+				const cached = CF使用量缓存.get(env.KV);
+				if (cached?.key === key) {
+					if (cached.pending) return cached.pending;
+					if (cached.expiresAt > Date.now()) return cached.data ?? config_JSON.CF.Usage;
+				}
+				const entry = { key, pending: Promise.resolve().then(loader) };
+				CF使用量缓存.set(env.KV, entry);
+				try {
+					entry.data = await entry.pending;
+					entry.expiresAt = Date.now() + 60000;
+					return entry.data;
+				} catch (error) {
+					entry.expiresAt = Date.now() + 10000;
 					throw error;
-				});
-				CF使用量缓存 = { key: cacheKey, data: null, expiresAt: 0, pending };
-				return pending;
+				} finally { entry.pending = null; }
 			};
 			if (CF_JSON.UsageAPI) {
 				try {

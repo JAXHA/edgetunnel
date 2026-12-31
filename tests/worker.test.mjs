@@ -253,8 +253,8 @@ test('subscription source fanout bounded, duplicates removed', async () => {
 });
 async function subscription(cfg, params) {
 	const entries = new Map([
-		['config.json',JSON.stringify({优选订阅生成:{本地IP库:{随机IP:false}},PATH:'/edge', ...cfg})],
-		['ADD.txt','192.0.2.1:443#same\n[2001:db8::1]:8443#same\n192.0.2.5:65537#bad']
+		['edt:v1:host:edge.test:config.json',JSON.stringify({优选订阅生成:{本地IP库:{随机IP:false}},PATH:'/edge', ...cfg})],
+		['edt:v1:host:edge.test:ADD.txt','192.0.2.1:443#same\n[2001:db8::1]:8443#same\n192.0.2.5:65537#bad']
 	]);
 	const token = await w.MD5MD5('edge.test'+id);
 	const req = new Request('https://edge.test/sub?token='+token+'&'+params,{headers:{'User-Agent':'Mozilla/5.0'}});

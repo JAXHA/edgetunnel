@@ -15,6 +15,7 @@
 | [`6040f25`](https://github.com/JAXHA/edgetunnel/commit/6040f25) | 修复 [#1962](https://github.com/cmliu/edgetunnel/issues/1962) 的 IPv6 地址格式，处理 [#1966](https://github.com/cmliu/edgetunnel/issues/1966) 的 TLS 超时、SSTP 流结束和 XHTTP 关闭异常 | TCP 回环、异常清理、完整帧和截断帧 |
 | [`82f0cee`](https://github.com/JAXHA/edgetunnel/commit/82f0cee) | WS 和 gRPC 首块立即发送，减少合包复制，XHTTP 连续上传按负载切换原生流 | 数据顺序、取消、写入失败、上传和下载完整性 |
 | [`bd12660`](https://github.com/JAXHA/edgetunnel/commit/bd12660) | 添加连接寿命、收发字节和本地 workerd 资源统计 | 只更新测试和文档，入口脚本与 `82f0cee` 相同 |
+| 2026-12-31 | 按项目隔离 KV，订阅默认跟随请求域名，统一 VLESS 的 TLS 域名和 WS Host | [配置与订阅测试](./tests/project-hosts.test.cjs) · [共享 KV 回环测试](./tests/project-kv-loopback.cjs) |
 
 ## 本地性能对比
 
@@ -40,19 +41,29 @@ XHTTP 的下载总耗时缩短了，但从首批正文到达开始计时，速�
 |---|---|
 | 首页为空白 404，访问 `/works.js` 却返回 JavaScript | 文件被当作静态资源公开。Pages 高级模式要求输出目录根部有准确命名的 [`_worker.js`](./_worker.js)。若曾上传含敏感信息的文件，请撤下公开副本并轮换已暴露的凭据。 |
 | 页面提示缺少管理员配置或 KV | 当前入口也可能主动返回 404。检查响应正文、生产和预览环境的变量及 `KV` 绑定，区分缺少配置与静态文件未命中。 |
-| 管理面板提示当前域名未列入节点域名 | 面板访问域名与订阅域名列表可以不同。若这是预期配置，可以保留。域名提示本身不能判断连接速度。 |
-| 面板已保存域名，刷新后又恢复 | 环境变量 `HOST` 会覆盖 KV 的 `HOSTS`。先确定由哪个配置来源管理域名。 |
+| 切换项目后订阅仍显示旧域名 | 核对客户端实际请求的订阅域名、当前环境的 `HOST` 列表和面板保存的多域名列表。重新获取订阅后再检查生成结果。 |
+| 面板已保存域名，刷新后又恢复 | 检查 `HOST_MODE` 是否强制跟随请求，以及环境变量 `HOST` 是否提供了有效的手动列表。 |
 | GitHub 已更新，线上仍是老版本 | Git 集成只跟踪项目所选分支。直接上传的项目不会随 Git 推送更新。带哈希前缀的网址对应具体部署。 |
 
 [Pages 高级模式](https://developers.cloudflare.com/pages/functions/advanced-mode/) · [直接上传](https://developers.cloudflare.com/pages/get-started/direct-upload/) · [预览部署](https://developers.cloudflare.com/pages/configuration/preview-deployments/)
 
 ### 域名与配置来源
 
-管理页面路径是 `/admin`，界面由外部静态站点提供。页面提示与当前请求域名有关，使用自定义域名时也要核对所选环境。
+**默认使用实际请求订阅的域名。** 通过 `app.example.org` 获取订阅时，生成的 VLESS WS 节点将 `servername` 和 `ws-opts.headers.Host` 同时设为 `app.example.org`。节点的 `server`、端口、路径及 ECH 的 `query-server-name` 各有独立用途。用平台提供的默认域名请求时，程序无法推断你想用哪个自定义域名。
 
-1. 设置了环境变量 `HOST` 时，程序读取其中的域名列表，以首项作为主机名。多个域名用英文逗号分隔，逗号后不加空格。
-2. 未设置 `HOST` 时，主机名取自当前请求。订阅域名列表优先使用 KV 中 `config.json` 的 `HOSTS`，该字段缺失时回退到请求主机名。
-3. 订阅令牌同时依赖主机名和用户 UUID。即使固定 UUID，切换主机名仍可能改变令牌。请勿把订阅地址、密码、API 密钥或完整配置粘贴到公开 issue。
+| `HOST_MODE` | 选择规则 |
+|---|---|
+| 未设置 | 默认跟随请求。环境变量 `HOST` 或本项目面板 `HOSTS` 含两个以上去重域名时，保留手动多域名，环境变量优先。忽略旧版自动保存的单域名。 |
+| `auto` | 始终跟随请求，忽略环境变量和面板中的固定域名列表。 |
+| `manual` | 允许固定单个或多个域名。优先使用环境变量，其次使用本项目面板的列表。两处均为空时跟随请求。 |
+
+多域名可以用英文逗号或换行分隔。同一节点的两个字段始终使用同一项。删除手动列表可恢复默认行为。管理页面为 `/admin`，订阅令牌由请求域名和用户 UUID 生成。旧版若使用其他域名计算令牌，请在目标域名的面板中重新获取订阅。不要公开订阅链接或凭据。
+
+### 共享 KV 与旧版升级
+
+- 默认按请求主机名分区，配置、地址库、日志、通知凭据和用量设置分别存入 `edt:v1:host:<hostname>:` 前缀。切换域名会切换分区。
+- 同一项目有多个入口且需要共享设置时，可为这些入口使用同一个固定 `PROJECT_ID`。前缀变为 `edt:v1:id:<编码后的项目标识>:`，自动域名仍跟随每次请求。不同项目不要复用同一标识。分区只提供应用层隔离，互不信任的项目应使用独立的 KV 绑定。
+- 旧的全局键保留不动。未指定 `PROJECT_ID` 且当前分区没有配置时，仅在旧 `config.json` 的 `HOST` 和 `UUID` 同时匹配时读取旧配置。保存后写入本项目分区。旧的 `ADD.txt`、`cf.json`、`tg.json`、`log.json` 无法验证归属，不自动继承。升级前请备份，按项目核对后重新导入地址和保存相关设置。
 
 <details>
 <summary>上游管理面板示意图</summary>
@@ -67,7 +78,9 @@ XHTTP 的下载总耗时缩短了，但从首批正文到达开始计时，速�
 |---|---|---|
 | `ADMIN` | 后台凭据 | 使用独立强密码并按密钥管理。兼容旧配置时会尝试其他凭据字段。 |
 | `KV` | 命名空间绑定 | 保存管理配置、地址列表与日志。它是绑定名，不能用同名字符串变量代替。 |
-| `HOST` | 请求域名 | 设置后覆盖 KV 中的订阅域名列表。 |
+| `HOST` | 可选 | 提供手动域名列表，选择规则见上表。 |
+| `HOST_MODE` | 可选 | 未设置时兼容手动多域名。支持 `auto` 和 `manual`。 |
+| `PROJECT_ID` | 可选 | 为需要共享设置的同一项目入口指定稳定的 KV 分区。 |
 | `KEY` | 快速订阅密钥 | 未固定 UUID 时修改该值或管理员密码会影响派生身份。 |
 | `UUID` | 自动派生 | 显式值须为 UUIDv4。 |
 | `URL` | 首页内容来源 | 仅使用可信来源，避免将请求头或查询参数转发给不受信任的第三方。 |
@@ -111,12 +124,13 @@ XHTTP 的下载总耗时缩短了，但从首批正文到达开始计时，速�
 ```sh
 npm install --no-save miniflare@5.20261217.1 ws@8.23.1 yaml@2.9.1
 node --check _worker.js
-node --unhandled-rejections=strict --test tests/worker.test.mjs tests/loopback-metrics.test.cjs
+node --unhandled-rejections=strict --test tests/worker.test.mjs tests/loopback-metrics.test.cjs tests/project-hosts.test.cjs
+node tests/project-kv-loopback.cjs
 node tests/ipv6-loopback.cjs
 node tests/bench.mjs
 ```
 
-- [单元测试](./tests/worker.test.mjs) 与 [统计器测试](./tests/loopback-metrics.test.cjs) 合计 27 项。IPv6 回环测试要求本机支持 `::1`。
+- [单元测试](./tests/worker.test.mjs)、[统计器测试](./tests/loopback-metrics.test.cjs) 和 [域名测试](./tests/project-hosts.test.cjs) 合计 34 项。另有共享 KV 与 IPv6 回环测试，后者要求本机支持 `::1`。
 - [拆帧基准](./tests/bench.mjs) 单独测量处理开销。[构建脚本](./scripts/build.mjs) 通过 `node scripts/build.mjs` 生成 `dist/_worker.js`，只去除已知的末尾注释。文件体积变化不代表网速提升。
 
 ### 复现三版本对照
