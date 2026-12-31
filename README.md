@@ -212,6 +212,27 @@ Mihomo/Clash 客户端可以直接请求原生 YAML，减少第三方转换服�
 
 ### 本地传输测试
 
+#### 查看连接和资源统计
+
+在项目根目录运行以下 PowerShell 命令可对照本机已有的三个提交。复现本次结果需要 Node 26、Miniflare 5.20261217.1 和 ws 8.23.1。启动基准前先运行单元测试。
+
+```powershell
+node --test tests/loopback-metrics.test.cjs
+$env:BENCH_MIB = '4'
+$env:BENCH_CHUNK = '16384'
+$env:BENCH_ROUNDS = '9'
+$env:BENCH_RAW = '1'
+$env:BENCH_RESOURCES = '1'
+node tests/transfer-bench.cjs fc73682 ea8a66e 82f0cee > loopback-audit.jsonl
+node tests/loopback-report.cjs loopback-audit.jsonl
+```
+
+每轮使用独立的回环监听端口。记录目标侧连接数、未收发数据的连接、连接寿命、收发字节、异常和强制清理次数。单次上传或下载不等于单条 TCP 连接。统计过程不保存数据内容、登录信息或外部地址。
+
+资源采样为可选项。Windows 下通过 PowerShell 7 读取本次测试启动的 workerd 子进程计数器。每组测试前后各采集一次，CPU 存在计时粒度误差，内存为驻留集快照。其他系统省略资源列。单独运行报告脚本只需 Node 和已保存的 JSONL 文件。
+
+#### 传输负载与指标
+
 在含历史提交的仓库根目录安装开发依赖 `npm install --no-save miniflare@5.20261217.1 ws@8.23.1 yaml@2.9.1`。运行 `node tests/transfer-bench.cjs fc73682 6040f25 working`，或在不含历史的源码包中用 `node tests/transfer-bench.cjs working` 单测当前版本。测试在本地 workerd 和 TCP 回环服务之间收发随机数据，每轮核对完整内容。传输层为本机 WebSocket 和 HTTP 流，gRPC 测试覆盖消息封装，不含公网 HTTP/2 和 TLS。
 
 环境变量 `BENCH_MIB` 设置每个方向的 MiB 数，`BENCH_CHUNK` 设置客户端单次写入字节数，`BENCH_ROUNDS` 设置正式轮数。设置 `BENCH_RAW=1` 可输出原始样本。每组先预热一轮，轮换各版本的运行顺序。汇总取中位数，P95 单独报告。
