@@ -1,179 +1,100 @@
-# 🚀 edgetunnel 2.1
-![后台页面](./img.png)
+# edgetunnel 2.1 · JAXHA 修复分支
 
-[![Stars](https://img.shields.io/github/stars/cmliu/edgetunnel?style=flat-square&logo=github)](https://github.com/cmliu/edgetunnel/stargazers)
-[![Forks](https://img.shields.io/github/forks/cmliu/edgetunnel?style=flat-square&logo=github)](https://github.com/cmliu/edgetunnel/network/members)
-[![License](https://img.shields.io/github/license/cmliu/edgetunnel?style=flat-square)](https://github.com/cmliu/edgetunnel/blob/main/LICENSE)
-[![Telegram](https://img.shields.io/badge/Telegram-Group-blue?style=flat-square&logo=telegram)](https://t.me/CMLiussss)
-[![YouTube](https://img.shields.io/badge/YouTube-Channel-red?style=flat-square&logo=youtube)](https://www.youtube.com/watch?v=LeT4jQUh8ok)
-[![zread](https://img.shields.io/badge/Ask_Zread-_.svg?style=flat-square&color=00b0aa&labelColor=000000&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTQuOTYxNTYgMS42MDAxSDIuMjQxNTZDMS44ODgxIDEuNjAwMSAxLjYwMTU2IDEuODg2NjQgMS42MDE1NiAyLjI0MDFWNC45NjAxQzEuNjAxNTYgNS4zMTM1NiAxLjg4ODEgNS42MDAxIDIuMjQxNTYgNS42MDAxSDQuOTYxNTZDNS4zMTUwMiA1LjYwMDEgNS42MDE1NiA1LjMxMzU2IDUuNjAxNTYgNC45NjAxVjIuMjQwMUM1LjYwMTU2IDEuODg2NjQgNS4zMTUwMiAxLjYwMDEgNC45NjE1NiAxLjYwMDFaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00Ljk2MTU2IDEwLjM5OTlIMi4yNDE1NkMxLjg4ODEgMTAuMzk5OSAxLjYwMTU2IDEwLjY4NjQgMS42MDE1NiAxMS4wMzk5VjEzLjc1OTlDMS42MDE1NiAxNC4xMTM0IDEuODg4MSAxNC4zOTk5IDIuMjQxNTYgMTQuMzk5OUg0Ljk2MTU2QzUuMzE1MDIgMTQuMzk5OSA1LjYwMTU2IDE0LjExMzQgNS42MDE1NiAxMy43NTk5VjExLjAzOTlDNS42MDE1NiAxMC42ODY0IDUuMzE1MDIgMTAuMzk5OSA0Ljk2MTU2IDEwLjM5OTlaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0xMy43NTg0IDEuNjAwMUgxMS4wMzg0QzEwLjY4NSAxLjYwMDEgMTAuMzk4NCAxLjg4NjY0IDEwLjM5ODQgMi4yNDAxVjQuOTYwMUMxMC4zOTg0IDUuMzEzNTYgMTAuNjg1IDUuNjAwMSAxMS4wMzg0IDUuNjAwMUgxMy43NTg0QzE0LjExMTkgNS42MDAxIDE0LjM5ODQgNS4zMTM1NiAxNC4zOTg0IDQuOTYwMVYyLjI0MDFDMTQuMzk4NCAxLjg4NjY0IDE0LjExMTkgMS42MDAxIDEzLjc1ODQgMS42MDAxWiIgZmlsbD0iI2ZmZiIvPgo8cGF0aCBkPSJNNCAxMkwxMiA0TDQgMTJaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00IDEyTDEyIDQiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K&logoColor=ffffff)](https://zread.ai/cmliu/edgetunnel)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/cmliu/edgetunnel)
+本分支基于 [cmliu/edgetunnel](https://github.com/cmliu/edgetunnel/tree/fc73682)，维护网络传输、订阅生成和本地回归测试。默认传输为 **WebSocket（WS）**。本分支与 `main` 分别维护，源码和测试结果以当前分支为准。
 
----
+[入口源码](./_worker.js) · [更新记录](./CHANGELOG) · [回归测试](./tests/worker.test.mjs) · [传输基准](./tests/transfer-bench.cjs) · [许可证](./LICENSE)
 
-## 📖 项目简介
+> [!IMPORTANT]
+> 运行前请先确认服务商允许预期用途。[Cloudflare 自助订阅协议](https://www.cloudflare.com/terms/) 对 VPN 及类似代理服务设有限制。若控制台显示 `Your Pages project has been blocked`，请按通知联系平台复核。更改文件名、传输协议或 gRPC 开关无法解除项目封锁。
 
-**edgetunnel** 是一个基于 CF Workers/Pages 平台的边缘计算隧道解密方案。它能够高效地处理网络流量，并提供强大的管理面板和灵活的节点配置能力。
+## 本分支改了什么
 
-- 🖥️ **Demo 演示站点**：[https://EDT-Pages.github.io/admin](https://EDT-Pages.github.io/admin)
+| 版本 | 改动 | 验证范围 |
+|---|---|---|
+| [`ea8a66e`](https://github.com/JAXHA/edgetunnel/commit/ea8a66e) | gRPC 和 DNS 增量拆帧、TCP 竞速连接清理、KV 短缓存、Clash 原生 YAML | 分片与合包、响应长度、并发读取、订阅解析 |
+| [`6040f25`](https://github.com/JAXHA/edgetunnel/commit/6040f25) | 修复 [#1962](https://github.com/cmliu/edgetunnel/issues/1962) 的 IPv6 地址格式，处理 [#1966](https://github.com/cmliu/edgetunnel/issues/1966) 的 TLS 超时、SSTP 流结束和 XHTTP 关闭异常 | TCP 回环、异常清理、完整帧和截断帧 |
+| [`82f0cee`](https://github.com/JAXHA/edgetunnel/commit/82f0cee) | WS 和 gRPC 首块立即发送，减少合包复制，XHTTP 连续上传按负载切换原生流 | 数据顺序、取消、写入失败、上传和下载完整性 |
+| [`bd12660`](https://github.com/JAXHA/edgetunnel/commit/bd12660) | 添加连接寿命、收发字节和本地 workerd 资源统计 | 只更新测试和文档，入口脚本与 `82f0cee` 相同 |
 
-### ✨ 核心特性
+## 本地性能对比
 
-- 🛡️ **协议支持**：支持 VLESS、Trojan、Shadowsocks 等主流协议，深度集成加密传输。
-- 📊 **管理面板**：内置可视化后台，支持实时配置修改、日志查看及流量统计。
-- 🛠️ **部署灵活**：完整适配 CF Workers 及 CF Pages (GitHub / 上传)。
-- 🔄 **订阅系统**：内置自动订阅生成及混淆转换，适配主流客户端（Clash, Sing-box, Surge 等）。
-- ⚡ **性能加速**：支持自定义 ProxyIP、SOCKS5/HTTP 链式代理及优选 API，优化网络延迟。
-- 🌐 **多台适配**：完美适配 Windows, Android, iOS, MacOS 及各种软路由固件。
+**WS 和 gRPC 的首个有效响应更快，XHTTP 上传收益最明显。** 本次测试没有显示 WS 持续下载提速。公网速度还取决于运营商、出口、拥塞、TLS 和客户端实现。
 
----
+下表对比上游 `fc73682` 和本分支 `82f0cee`。每一格按「原版 → 本分支」排列，取 9 轮中位数。首字节从客户端入口连接就绪后发送请求开始计时。
 
-## 💡 快速部署
->[!TIP]
-> 📖 **详尽图文教程**：[edgetunnel 部署指南](https://cmliussss.com/p/edt2/)
+| 协议 | 首字节（ms） | 下载含等待（Mbps） | 下载正文（Mbps） | 上传（Mbps） |
+|---|---:|---:|---:|---:|
+| WS | 69.40 → 1.30 | 3316.67 → 3238.19 | 3583.61 → 3510.69 | 1173.37 → 1202.10 |
+| XHTTP | 2.30 → 2.24 | 2986.55 → 6954.43 | 9005.73 → 7931.18 | 777.24 → 1965.96 |
+| gRPC | 88.75 → 2.21 | 2072.23 → 2015.58 | 4117.31 → 3345.77 | 641.43 → 692.43 |
 
->[!WARNING]
-> ⚠️ **Error 1101问题**：[视频解析](https://www.youtube.com/watch?v=r4uVTEJptdE)
+XHTTP 的下载总耗时缩短了，但从首批正文到达开始计时，速率下降约 12%。短文件尤其容易受等待时间和首批数据大小影响。
 
-### ⚙️ Workers 部署
+- 测试在 Windows 本机运行，使用 Node 26.13.1、Miniflare 5.20261217.1 和 ws 8.23.1。每个方向传输 4 MiB 随机数据，客户端每次写入 16 KiB。每组预热一次，随后轮换版本顺序。
+- 加上中间版本 `ea8a66e`，三版三协议共 81 次正式传输，全部通过字节校验。目标端接受 162 条 TCP 连接，其中 81 条未收发应用数据，全部正常清理。三版都有双路拨号。
+- 本机回环不经过公网、Cloudflare 边缘、TLS 或真实 HTTP/2。Windows 定时器精度也会放大小包等待差异。这组数字不能直接换算成用户的公网带宽或延迟。
+
+## 文件与常见问题
+
+| 现象 | 如何判断 |
+|---|---|
+| 首页为空白 404，访问 `/works.js` 却返回 JavaScript | 文件被当作静态资源公开。Pages 高级模式要求输出目录根部有准确命名的 [`_worker.js`](./_worker.js)。若曾上传含敏感信息的文件，请撤下公开副本并轮换已暴露的凭据。 |
+| 页面提示缺少管理员配置或 KV | 当前入口也可能主动返回 404。检查响应正文、生产和预览环境的变量及 `KV` 绑定，区分缺少配置与静态文件未命中。 |
+| 管理面板提示当前域名未列入节点域名 | 面板访问域名与订阅域名列表可以不同。若这是预期配置，可以保留。域名提示本身不能判断连接速度。 |
+| 面板已保存域名，刷新后又恢复 | 环境变量 `HOST` 会覆盖 KV 的 `HOSTS`。先确定由哪个配置来源管理域名。 |
+| GitHub 已更新，线上仍是老版本 | Git 集成只跟踪项目所选分支。直接上传的项目不会随 Git 推送更新。带哈希前缀的网址对应具体部署。 |
+
+[Pages 高级模式](https://developers.cloudflare.com/pages/functions/advanced-mode/) · [直接上传](https://developers.cloudflare.com/pages/get-started/direct-upload/) · [预览部署](https://developers.cloudflare.com/pages/configuration/preview-deployments/)
+
+### 域名与配置来源
+
+管理页面路径是 `/admin`，界面由外部静态站点提供。页面提示与当前请求域名有关，使用自定义域名时也要核对所选环境。
+
+1. 设置了环境变量 `HOST` 时，程序读取其中的域名列表，以首项作为主机名。多个域名用英文逗号分隔，逗号后不加空格。
+2. 未设置 `HOST` 时，主机名取自当前请求。订阅域名列表优先使用 KV 中 `config.json` 的 `HOSTS`，该字段缺失时回退到请求主机名。
+3. 订阅令牌同时依赖主机名和用户 UUID。即使固定 UUID，切换主机名仍可能改变令牌。请勿把订阅地址、密码、API 密钥或完整配置粘贴到公开 issue。
 
 <details>
-<summary><code><strong>「 Workers 部署文字教程 」</strong></code></summary>
+<summary>上游管理面板示意图</summary>
 
-1. 部署 CF Worker：
-   - 在 CF Worker 控制台中创建一个新的 Worker。
-   - 将 [worker.js](https://github.com/cmliu/edgetunnel/blob/main/_worker.js) 的内容粘贴到 Worker 编辑器中。
-   - 在左侧的 `设置`选项卡中，选择 `变量` > `添加变量`。
-     变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
-
-2. 绑定 KV 命名空间：
-   - 在 `绑定`选项卡中选择 `添加绑定 +` > `KV 命名空间` > `添加绑定`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
-   - `变量名称`填写**KV**，然后点击 `添加绑定`即可。
-
-3. 给 Workers绑定 自定义域： 
-   - 在 workers控制台的 `触发器`选项卡，下方点击 `添加自定义域`。
-   - 填入你已转入 CF 域名解析服务的次级域名，例如:`vless.google.com`后 点击`添加自定义域`，等待证书生效即可。
-
-4. 访问后台：
-   - 访问 `https://vless.google.com/admin` 输入管理员密码即可登录后台。
+![管理面板截图](./img.png)
 
 </details>
 
-### 🛠 Pages 上传 部署方法 **最佳推荐!!!** [图文教程](https://cmliussss.com/p/edt2/)
+## 环境变量与绑定
+
+| 名称 | 默认值或用途 | 说明 |
+|---|---|---|
+| `ADMIN` | 后台凭据 | 使用独立强密码并按密钥管理。兼容旧配置时会尝试其他凭据字段。 |
+| `KV` | 命名空间绑定 | 保存管理配置、地址列表与日志。它是绑定名，不能用同名字符串变量代替。 |
+| `HOST` | 请求域名 | 设置后覆盖 KV 中的订阅域名列表。 |
+| `KEY` | 快速订阅密钥 | 未固定 UUID 时修改该值或管理员密码会影响派生身份。 |
+| `UUID` | 自动派生 | 显式值须为 UUIDv4。 |
+| `URL` | 首页内容来源 | 仅使用可信来源，避免将请求头或查询参数转发给不受信任的第三方。 |
+| `PROXYIP`、`GO2SOCKS5` | 上游连接配置 | 仅使用获授权的目标，避免在公开 URL 或日志中包含认证信息。 |
+| `DEBUG` | `0` | 开启调试日志时注意保护请求信息。 |
+| `OFF_LOG` | `0` | 设为 `1` 时关闭 KV 请求日志写入。 |
+| `BEST_SUB` | `0` | 控制本地优选订阅生成器功能。 |
+| `PRELOAD_RACE_DIAL` | `0` | 控制预加载竞速拨号。 |
+| `TCP_CONCURRENT_DIAL` | `2` | 直连并发上限为 3。未显式设置时，代码对识别为中国移动的网络使用单路。 |
+| `PROXY_CONCURRENT_DIAL` | `1` | 每批最多 3 路。额外连接会增加握手开销。 |
+| `TCP_RACE_DELAY_MS` | `0` | 备用拨号间隔，取值 0–500 毫秒。 |
+| `XHTTP_DIRECT_PIPE` | `0` | 默认按负载切换。250 毫秒内累计达到 64 KiB 后，已读数据写完再移交原生管道。设为 `1` 时首包后直接使用管道。 |
+| `NATIVE_CLASH` | `0` | 控制本地原生 YAML 生成，可由当前请求的 `native` 参数覆盖。 |
+| `NATIVE_XHTTP` | `0` | 仅作用于原生 VLESS 订阅。请求参数 `xhttp` 优先于此变量。 |
+
+## 协议和客户端兼容性
+
+项目保留 VLESS、Trojan 和 Shadowsocks。管理面板负责配置，`/sub` 负责生成订阅。普通订阅使用原有转换流程，`native=1` 选择原生通道，`native=0` 覆盖环境变量回到原流程。
+
+- 默认组合为 VLESS、TLS 和 WS。XHTTP 使用 `stream-one`，默认 ALPN 为 `h2`。gRPC 要求链路支持相应协议。具体能力取决于客户端内核与运行平台，参见 [Mihomo 传输配置](https://wiki.metacubex.one/en/config/proxies/transport/) 和 [Cloudflare 协议说明](https://developers.cloudflare.com/workers/reference/protocols/)。
+- 原生 Clash YAML 只支持本地地址库的普通地址记录，使用全局 `MATCH,PROXY` 规则。外部节点和自定义分流模板仍依赖原转换流程。手选组 `PROXY` 可选择 `AUTO`，探测的是单一站点延迟和可达性。
+- 隧道内的 DNS 转发优先使用 DoH。失败时回退到原有 TCP DNS，回退段为明文。VLESS UDP 仅处理 DNS，原生配置默认关闭 UDP。
 
 <details>
-<summary><code><strong>「 Pages 上传文件部署文字教程 」</strong></code></summary>
+<summary>上游列出的客户端，未逐一真机验证</summary>
 
-1. 部署 CF Pages：
-   - 下载 [main.zip](https://github.com/cmliu/edgetunnel/archive/refs/heads/main.zip) 文件，并点上 Star !!!
-   - 在 CF Pages 控制台中选择 `上传资产`后，为你的项目取名后点击 `创建项目`，然后上传你下载好的 [main.zip](https://github.com/cmliu/edgetunnel/archive/refs/heads/main.zip) 文件后点击 `部署站点`。
-   - 部署完成后点击 `继续处理站点` 后，选择 `设置` > `环境变量` > **制作**为生产环境定义变量 > `添加变量`。
-     变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
-   - 返回 `部署` 选项卡，在右下角点击 `创建新部署` 后，重新上传 [main.zip](https://github.com/cmliu/edgetunnel/archive/refs/heads/main.zip) 文件后点击 `保存并部署` 即可。
-
-2. 绑定 KV 命名空间：
-   - 在 `设置`选项卡中选择 `绑定` > `+ 添加` > `KV 命名空间`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
-   - `变量名称`填写**KV**，然后点击 `保存`后重试部署即可。
-
-3. 给 Pages绑定 CNAME自定义域：[视频教程](https://www.youtube.com/watch?v=LeT4jQUh8ok&t=851s)
-   - 在 Pages控制台的 `自定义域`选项卡，下方点击 `设置自定义域`。
-   - 填入你的自定义次级域名，注意不要使用你的根域名，例如：
-     您分配到的域名是 `fuck.cloudns.biz`，则添加自定义域填入 `lizi.fuck.cloudns.biz`即可；
-   - 按照 CF 的要求将返回你的域名DNS服务商，添加 该自定义域 `lizi`的 CNAME记录 `edgetunnel.pages.dev` 后，点击 `激活域`即可。
-   
-4. 访问后台：
-   - 访问 `https://lizi.fuck.cloudns.biz/admin` 输入管理员密码即可登录后台。
-
-</details>
-
-### 🛠 Pages + GitHub 部署方法
-
-<details>
-<summary><code><strong>「 Pages + GitHub 部署文字教程 」</strong></code></summary>
-
-1. 部署 CF Pages：
-   - 在 Github 上先 Fork 本项目，并点上 Star !!!
-   - 在 CF Pages 控制台中选择 `连接到 Git`后，选中 `edgetunnel`项目后点击 `开始设置`。
-   - 在 `设置构建和部署`页面下方，选择 `环境变量（高级）`后并 `添加变量`
-     变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存并部署`即可。
-
-2. 绑定 KV 命名空间：
-   - 在 `设置`选项卡中选择 `绑定` > `+ 添加` > `KV 命名空间`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
-   - `变量名称`填写**KV**，然后点击 `保存`后重试部署即可。
-
-3. 给 Pages绑定 CNAME自定义域：[视频教程](https://www.youtube.com/watch?v=LeT4jQUh8ok&t=851s)
-   - 在 Pages控制台的 `自定义域`选项卡，下方点击 `设置自定义域`。
-   - 填入你的自定义次级域名，注意不要使用你的根域名，例如：
-     您分配到的域名是 `fuck.cloudns.biz`，则添加自定义域填入 `lizi.fuck.cloudns.biz`即可；
-   - 按照 CF 的要求将返回你的域名DNS服务商，添加 该自定义域 `lizi`的 CNAME记录 `edgetunnel.pages.dev` 后，点击 `激活域`即可。
-
-4. 访问后台：
-   - 访问 `https://lizi.fuck.cloudns.biz/admin` 输入管理员密码即可登录后台。
-
-</details>
-
----
-
-## 🔑 环境变量说明
-
-| 变量名 | 必填 | 示例 | 详细备注 |
-| :--- | :---: | :--- | :--- |
-| **ADMIN** | ✅ | `123456` | 后台管理面板登录密码 |
-| **KEY** | ❌ | `CMLiussss` | 快速订阅路径密钥，访问 `/CMLiussss` 即可快速获取节点 |
-| **UUID** | ❌ | `90cd4a77-141a-43c9-991b-08263cfe9c10` | 强制固定UUID，只支持**UUIDv4**标准格式 |
-| **PROXYIP** | ❌ | `proxyip.cmliussss.net:443` | 全局自定义反代 IP  |
-| **URL** | ❌ | `https://cloudflare-error-page-3th.pages.dev` | 默认主页伪装地址（可填写网页 URL） |
-| **GO2SOCKS5** | ❌ | `blog.cmliussss.com`,`*.ip111.cn`,`*google.com` | 强制走 SOCKS5 的名单 (`*` 为全局，域名用逗号分隔) |
-| **DEBUG** | ❌ | `1`或`true` | **开发者模式**，默认**关闭**调试日志功能（console.log），设置`1`或`true`则**开启**调试日志功能 |
-| **OFF_LOG** | ❌ | `1`或`true` | 默认**开启**KV日志记录功能，设置`1`或`true`则**关闭**日志记录功能 |
-| **BEST_SUB** | ❌ | `1`或`true` | 默认**关闭**作为**优选订阅生成器**的功能，设置`1`或`true`则**开启**该功能 |
-| **PRELOAD_RACE_DIAL** | ❌ | `1`或`true` | 默认**关闭**作为**预加载竞速拨号**的功能，设置`1`或`true`则**开启**该功能 |
-| **TCP_CONCURRENT_DIAL**   | ❌ | `2` | **TCP 并发拨号数**，默认值为`2`；设置后不再根据中国移动网络自动降为单路 |
-| **PROXY_CONCURRENT_DIAL** | ❌ | `1` | 反代每批最多同时拨号 1–3 路。增加并发会增加握手开销，效果取决于线路。 |
-| **TCP_RACE_DELAY_MS** | ❌ | `0` | 直连备用拨号间隔，范围 0–500 毫秒。默认同时发起。首路很快连通时，设置正值可避免额外握手，首路卡住时会延后启用备选。 |
-| **XHTTP_DIRECT_PIPE** | ❌ | `0` | 默认自适应。XHTTP 上行首块立即写入，后续合并小块。250 毫秒计数窗口内累计达到 64 KiB 后，余下上传切换到 Streams 管道。设为 `1` 则从 TCP 首包后直接使用管道。 |
-| **NATIVE_CLASH** | ❌ | `0` | 设置为`1`或`true`后，Clash/Mihomo 请求默认走原生 YAML 生成；也可仅在订阅地址追加 `native=1` |
-| **NATIVE_XHTTP** | ❌ | `0` | 设置为`1`或`true`后，原生 VLESS Clash YAML 强制使用 XHTTP/H2；也可在地址追加 `xhttp=1` |
-
----
-
-## 🔧 高级实用技巧
-如需修改 **订阅地址里的TOKEN** 和 **用于节点验证的UUID** ，可通过修改变量
-1. 修改`ADMIN`或`KEY`变量的值，可以随机修改 **订阅地址里的TOKEN** 和 **用于节点验证的UUID**
-2. 设置`UUID`变量可以强制固定 **订阅地址里的TOKEN** 和 **用于节点验证的UUID**，注意必须是**UUIDv4**标准格式，否则会导致节点无法使用。
-
-本工具支持通过 **PATH路径** 动态切换底层代理方案：
-
-- 指定 `PROXYIP` 案例
-   ```url
-   /proxyip=proxyip.cmliussss.net
-   /?proxyip=proxyip.cmliussss.net
-   ```
-
-- 指定 `SOCKS5` 案例
-   ```url
-   /socks5=user:password@127.0.0.1:1080
-   /?socks5=user:password@127.0.0.1:1080
-   /socks://dXNlcjpwYXNzd29yZA==@127.0.0.1:1080 (默认激活全局SOCKS5)
-   /socks5://user:password@127.0.0.1:1080 (默认激活全局SOCKS5)
-   ```
-
-- 指定 `HTTP代理` 案例
-   ```url
-   /http=user:password@127.0.0.1:1080
-   /http://user:password@127.0.0.1:8080 (默认激活全局SOCKS5)
-   ```
-
-- 指定 `Trojan fallback` 案例（由于使用场景为自建对接, 仅 Trojan 入站，fallback 服务需为同密码、非 WebSocket、非 TLS. 此时 UDP 透传给 fallback, 性能优秀, 功能完整）
-   ```url
-   /trojan=1.1.1.1:1234
-   ```
-
----
-
-## 💻 客户端适配情况
-
-| 平台 | 推荐客户端 |
+| 平台 | 客户端示例 |
 | :--- | :--- |
 | **Windows** | [v2rayN](https://github.com/2dust/v2rayN/releases)、[Hiddify](https://github.com/hiddify/hiddify-app/releases)、[FlClash](https://github.com/chen08209/FlClash/releases)、[mihomo-party](https://github.com/mihomo-party-org/clash-party/releases)、[Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases)、[Clashmi](https://github.com/KaringX/clashmi/releases)、[FlyClash](https://github.com/GtxFury/FlyClash/releases)、[Karing](https://github.com/KaringX/karing/releases)、[Bettbox](https://github.com/appshubcc/Bettbox/releases) |
 | **Android** | [v2rayNG](https://github.com/2dust/v2rayNG/releases)、[ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid/releases/)、[FlClash](https://github.com/chen08209/FlClash/releases)、[Clashmi](https://github.com/KaringX/clashmi/releases)、[Hiddify](https://github.com/hiddify/hiddify-app/releases)、[NekoBox](https://github.com/MatsuriDayo/NekoBoxForAndroid/releases)、[FlyClash](https://github.com/GtxFury/FlyClash/releases)、[Karing](https://github.com/KaringX/karing/releases)、[Bettbox](https://github.com/appshubcc/Bettbox/releases) |
@@ -181,43 +102,28 @@
 | **macOS** | [FlClash](https://github.com/chen08209/FlClash/releases)、[mihomo-party](https://github.com/mihomo-party-org/clash-party/releases)、[Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev/releases)、Surge、[Clashmi](https://clashmi.app/download)、[Karing](https://karing.app/)、[FlyClash](https://github.com/GtxFury/FlyClash/releases) |
 | **鸿蒙** | [ClashBox](https://github.com/xiaobaigroup/ClashBox/releases) |
 
-### 传输协议建议
+</details>
 
-先保留能连接的 WS 节点，再在相同入口、端口和出口上对照测试。TLS 负责客户端到 Cloudflare 边缘的传输加密。切换传输方式不会提高 TLS 本身的加密强度。
+## 本地验证
 
-- **VLESS + TLS + WebSocket** 是当前默认值。Shadowrocket 和旧客户端优先验证这个组合。
-- **VLESS + TLS + XHTTP** 使用 `stream-one`，默认 H2。适合支持 XHTTP 的 Mihomo 内核做对照。启用 XMUX 时并发上限与连接数上限仅选其一，两个值均为正时优先并发上限。参见 [Mihomo 传输配置](https://wiki.metacubex.one/zh/config/proxies/transport/)。
-- **VLESS + TLS + gRPC** 可在支持双向 HTTP/2 流的线路上测试。
-- 本项目使用 Pages HTTP 入口，未提供原生 QUIC 或 Reality 监听。开启区域 HTTP/3 不会增加通用 UDP 出站能力。参见 [Cloudflare 协议说明](https://developers.cloudflare.com/workers/reference/protocols/)。
+在仓库根目录运行。测试依赖只供本地验证，源码不需要这些 npm 包。
 
-Mihomo/Clash 客户端可以直接请求原生 YAML，减少第三方转换服务的延迟和故障：
-
-```text
-/sub?token=你的订阅Token&clash&native=1
+```sh
+npm install --no-save miniflare@5.20261217.1 ws@8.23.1 yaml@2.9.1
+node --check _worker.js
+node --unhandled-rejections=strict --test tests/worker.test.mjs tests/loopback-metrics.test.cjs
+node tests/ipv6-loopback.cjs
+node tests/bench.mjs
 ```
 
-原生通道使用本地优选地址库（`local=true`），只处理普通地址记录。采用全局 `MATCH,PROXY` 规则。使用外部节点、链式代理备注或自定义分流模板时，请保留原转换流程。即使已开启环境变量，也能用 `native=0` 指定原流程。
+- [单元测试](./tests/worker.test.mjs) 与 [统计器测试](./tests/loopback-metrics.test.cjs) 合计 27 项。IPv6 回环测试要求本机支持 `::1`。
+- [拆帧基准](./tests/bench.mjs) 单独测量处理开销。[构建脚本](./scripts/build.mjs) 通过 `node scripts/build.mjs` 生成 `dist/_worker.js`，只去除已知的末尾注释。文件体积变化不代表网速提升。
 
-原生 YAML 的 `PROXY` 组可以手选节点，也可以选择 `AUTO`。自动组经节点访问 Google 的 `https://www.gstatic.com/generate_204`，预期状态码 204。该探测衡量到单一站点的延迟和可达性，不能衡量大文件吞吐量。
+### 复现三版本对照
 
-如果配置中的协议类型是 VLESS，可用 `/sub?token=你的订阅Token&clash&native=1&xhttp=1` 直接生成 XHTTP/H2 节点；不带 `xhttp=1` 时保持后台当前传输协议。
-
-隧道内的 DNS 转发优先向 Cloudflare 发送 DoH 请求。失败时沿用原有 Google `8.8.4.4:53` TCP DNS，回退段为明文。VLESS UDP 仅处理 DNS，原生配置默认关闭 UDP。
-
-### 验证性能
-
-执行 `node scripts/build.mjs` 可生成精简版 `dist/_worker.js`，仅移除文件末尾的大段注释。使用 [Pages 高级模式](https://developers.cloudflare.com/pages/functions/advanced-mode/) 时可将构建输出目录设为 `dist`。体积缩减仅代表部署文件变化。
-
-在开发目录安装测试依赖 `npm install --no-save --ignore-scripts yaml@2.9.1`，再运行 `node --test tests/worker.test.mjs`。运行 `node tests/bench.mjs` 可比较旧版和新版 gRPC 拆帧的本机耗时。部署单文件不需要测试依赖。
-
-### 本地传输测试
-
-#### 查看连接和资源统计
-
-在项目根目录运行以下 PowerShell 命令可对照本机已有的三个提交。复现本次结果需要 Node 26、Miniflare 5.20261217.1 和 ws 8.23.1。启动基准前先运行单元测试。
+在含下列历史提交的完整 Git 仓库中运行 PowerShell 命令。仅有源码 ZIP 时，可用 `node tests/transfer-bench.cjs working` 测当前版本。
 
 ```powershell
-node --test tests/loopback-metrics.test.cjs
 $env:BENCH_MIB = '4'
 $env:BENCH_CHUNK = '16384'
 $env:BENCH_ROUNDS = '9'
@@ -227,31 +133,19 @@ node tests/transfer-bench.cjs fc73682 ea8a66e 82f0cee > loopback-audit.jsonl
 node tests/loopback-report.cjs loopback-audit.jsonl
 ```
 
-每轮使用独立的回环监听端口。记录目标侧连接数、未收发数据的连接、连接寿命、收发字节、异常和强制清理次数。单次上传或下载不等于单条 TCP 连接。统计过程不保存数据内容、登录信息或外部地址。
+[基准脚本](./tests/transfer-bench.cjs) 逐轮创建回环监听端口，核对上传和下载内容。[报告脚本](./tests/loopback-report.cjs) 从原始记录重新计算统计量。不要用本地直接回复的 HTTP 204 推断远端站点吞吐量。
 
-资源采样为可选项。Windows 下通过 PowerShell 7 读取本次测试启动的 workerd 子进程计数器。每组测试前后各采集一次，CPU 存在计时粒度误差，内存为驻留集快照。其他系统省略资源列。单独运行报告脚本只需 Node 和已保存的 JSONL 文件。
+| 指标 | 计算方式 |
+|---|---|
+| `firstMs`、`firstP95` | 排除客户端入口建连及协议响应头后的首个有效字节时间，分别报告 P50 和 P95。 |
+| `downMbps`、`downloadBodyMbps` | 前者从发出下载指令计时，后者从收到首批正文计时。 |
+| `upMbps`、`ackMs` | 上传截止于目标端收齐并验证字节，收到回执的等待另计。 |
+| `BENCH_RESOURCES` | 设为 `1` 后，在 Windows 上用 PowerShell 7 读取本次启动的 workerd 子进程计数器。组前与组后的内存快照不能代表峰值。 |
 
-#### 传输负载与指标
+## 特别鸣谢
 
-在含历史提交的仓库根目录安装开发依赖 `npm install --no-save miniflare@5.20261217.1 ws@8.23.1 yaml@2.9.1`。运行 `node tests/transfer-bench.cjs fc73682 6040f25 working`，或在不含历史的源码包中用 `node tests/transfer-bench.cjs working` 单测当前版本。测试在本地 workerd 和 TCP 回环服务之间收发随机数据，每轮核对完整内容。传输层为本机 WebSocket 和 HTTP 流，gRPC 测试覆盖消息封装，不含公网 HTTP/2 和 TLS。
+感谢上游作者 [cmliu](https://github.com/cmliu/edgetunnel) 和下列贡献者。以下保留上游的赞助与引用信息。
 
-环境变量 `BENCH_MIB` 设置每个方向的 MiB 数，`BENCH_CHUNK` 设置客户端单次写入字节数，`BENCH_ROUNDS` 设置正式轮数。设置 `BENCH_RAW=1` 可输出原始样本。每组先预热一轮，轮换各版本的运行顺序。汇总取中位数，P95 单独报告。
-
-- `firstMs` 从发送首个应用请求到收到第一个有效响应字节。已剔除协议响应头和客户端到本地入口的建连时间。
-- `downMbps` 从发出下载指令计至接收完整文件，含等待时间。`downloadBodyMbps` 从收到首批正文计时，短文件和本机分块会影响估值。
-- `upMbps` 从客户端开始发送计至目标服务收到并验证全部字节。`ackMs` 单列最后回执的等待时间。
-
-原有逻辑会在部分条件下对两个测速域名直接回复 204。这些响应无法证明目标站下载速度。回环测试不使用它们，也无法反映公网拥塞、丢包、客户端内核或边缘节点线路。
-
----
-
-## ⭐ 项目热度
-
-![Stargazers over time](https://github.com/cmliu/cmliu/blob/main/star/edgetunnel.svg)
-
----
-
-## 🙏 特别鸣谢
 ### 💖 赞助支持 - 提供云服务器维持[订阅转换服务](https://sub.cmliussss.net/)
 - [Yuusei Network](https://yuusei.io/)
 - [VMRack](https://www.vmrack.net?ref_code=5Zk7eNhbgL7)
@@ -286,7 +180,3 @@ node tests/loopback-report.cjs loopback-audit.jsonl
 3. 作者 **cmliu** 对任何滥用本项目代码导致的行为或后果均不承担任何责任。
 4. 本项目不对因使用代码引起的任何直接或间接损害负责。
 5. 建议在测试完成后 24 小时内删除本项目相关部署。
-
----
-
-**如果您觉得项目对您有帮助，请给一个 Star 🌟，这是对我最大的鼓励！**
